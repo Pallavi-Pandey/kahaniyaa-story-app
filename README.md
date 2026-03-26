@@ -1,4 +1,4 @@
-# Kahaniyaa - Multilingual AI Storytelling Platform
+# Kahaniyaa Story App
 
 A comprehensive storytelling platform that generates engaging stories from scenarios, images, or characters with multilingual support and text-to-speech capabilities.
 
