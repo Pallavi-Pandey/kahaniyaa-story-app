@@ -83,6 +83,12 @@ class VisionService:
                 text = response.json()["choices"][0]["message"]["content"] or ""
                 # Some models include their reasoning in the reply
                 result["description"] = re.sub(r"<think>.*?(</think>|$)", "", text, flags=re.S).strip()
+        except httpx.HTTPStatusError as e:
+            logger.error(f"Vision API error: {e!r}")
+            if e.response.status_code == 429:
+                raise HTTPException(status_code=503, detail="The free picture limit has been reached for now. Wait a minute and try again.")
+            if e.response.status_code in (401, 403):
+                raise HTTPException(status_code=503, detail="The picture reader rejected the API key. Check LLM_API_KEY.")
         except (httpx.HTTPError, KeyError, IndexError, ValueError) as e:
             logger.error(f"Vision API error: {e!r}")
         return result
@@ -166,6 +172,8 @@ async def analyze_image(request: ImageAnalysisRequest):
         
         return response
         
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error analyzing image: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Image analysis failed: {str(e)}")

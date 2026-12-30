@@ -49,8 +49,8 @@ class LLMService:
                 status_code=503,
                 detail="Story writing isn't set up yet. Add a free LLM_API_KEY to the .env file and restart."
             )
-        # gpt-oss models think before writing; keep that short so the budget goes to the story
-        extra = {"reasoning_effort": "low"} if "gpt-oss" in LLM_MODEL else None
+        # "low" is faster, but gives noticeably worse Hindi and Tamil
+        extra = {"reasoning_effort": "medium"} if "gpt-oss" in LLM_MODEL else None
         try:
             async with openai.AsyncOpenAI(
                 api_key=LLM_API_KEY, base_url=LLM_BASE_URL, timeout=100.0, max_retries=0
@@ -99,6 +99,7 @@ class PromptTemplates:
         return (
             f"You are a creative storyteller. Write a {tone} story for this audience: {audience}. "
             f"Write entirely in {LANGUAGE_NAMES.get(language, language)}, about {length} words long. "
+            "Use simple, natural wording that a native speaker would use when telling a story aloud. "
             "Put only the story's title on the first line, then a blank line, then the story in short paragraphs. "
             "Use plain text without Markdown. Keep the content suitable for the audience."
         )
