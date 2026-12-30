@@ -34,7 +34,7 @@ SERVICES = {
 }
 
 # HTTP client for service communication
-client = httpx.AsyncClient(timeout=30.0)
+client = httpx.AsyncClient(timeout=120.0)
 
 @app.get("/")
 async def root():
@@ -49,13 +49,15 @@ async def root():
 @app.get("/health")
 async def health_check():
     """Comprehensive health check for all services"""
-    health_status = {"gateway": "healthy", "services": {}}
+    health_status = {"status": "healthy", "gateway": "healthy", "services": {}}
     
     for service_name, service_url in SERVICES.items():
         try:
             response = await client.get(f"{service_url}/health", timeout=5.0)
             health_status["services"][service_name] = {
                 "status": "healthy" if response.status_code == 200 else "unhealthy",
+                # False when the service is up but has no API key
+                "configured": response.json().get("configured", True),
                 "url": service_url
             }
         except Exception as e:
@@ -65,6 +67,9 @@ async def health_check():
                 "url": service_url
             }
     
+    if any(s["status"] != "healthy" for s in health_status["services"].values()):
+        health_status["status"] = "degraded"
+
     return health_status
 
 # Auth Service Routes
@@ -104,6 +109,16 @@ async def list_stories(request: Request):
 async def get_stories_frontend(request: Request):
     """Proxy to story service for frontend story listing"""
     return await proxy_request("story", "/v1/story/stories", request)
+
+@app.get("/v1/story/stories/{story_id}")
+async def get_story_by_id_frontend(story_id: str, request: Request):
+    """Proxy to story service for a single story"""
+    return await proxy_request("story", f"/v1/story/stories/{story_id}", request)
+
+@app.delete("/v1/story/stories/{story_id}")
+async def delete_story_frontend(story_id: str, request: Request):
+    """Proxy to story service for story deletion"""
+    return await proxy_request("story", f"/v1/story/stories/{story_id}", request)
 
 @app.get("/v1/story/languages")
 async def get_story_languages(request: Request):
@@ -188,10 +203,11 @@ async def proxy_request(service_name: str, path: str, request: Request):
         # Return response
         return JSONResponse(
             content=response.json() if response.content else {},
-            status_code=response.status_code,
-            headers=dict(response.headers)
+            status_code=response.status_code
         )
         
+    except httpx.TimeoutException:
+        raise HTTPException(status_code=504, detail="This is taking too long. Please try again.")
     except httpx.RequestError as e:
         logger.error(f"Request to {service_name} failed: {str(e)}")
         raise HTTPException(

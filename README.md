@@ -6,9 +6,9 @@ A comprehensive storytelling platform that generates engaging stories from scena
 
 - **Multiple Input Types**: Create stories from text scenarios, images, or character descriptions
 - **Multilingual Support**: English, Hindi, Tamil with native language prompts
-- **AI-Powered Generation**: OpenAI GPT-4 integration for creative storytelling
-- **Text-to-Speech**: Azure Neural TTS with emotion and voice control
-- **Image Analysis**: Azure Computer Vision for image-to-story conversion
+- **AI-Powered Generation**: Free by default through Groq, or run locally with Ollama
+- **Read aloud**: Uses the browser's own voices, or Azure Neural TTS if configured
+- **Image Analysis**: A vision model describes the picture for the story writer
 - **Async Processing**: Celery + Redis for background job processing
 - **RESTful API**: Comprehensive FastAPI backend with OpenAPI documentation
 
@@ -39,7 +39,7 @@ kahaniyaa/
 - **Auth Service**: External provider (Supabase Auth recommended)
 - **Storytelling Service**: FastAPI backend for story generation
 - **TTS Service**: Azure/Google/ElevenLabs for emotion + accent support
-- **Vision Service**: Azure Computer Vision for image analysis
+- **Vision Service**: OpenAI-compatible vision model for image analysis
 - **Assets Service**: S3/Supabase Storage for audio/images
 - **Frontend**: React/Next.js with audio player (planned)
 
@@ -47,7 +47,7 @@ kahaniyaa/
 - **Backend**: FastAPI (Python 3.10+)
 - **Database**: PostgreSQL with SQLAlchemy ORM
 - **Queue**: Redis + Celery for async processing
-- **AI Services**: OpenAI GPT-4, Azure Cognitive Services
+- **AI Services**: Any OpenAI-compatible API (Groq by default), Azure Speech (optional)
 - **Deployment**: Docker + docker-compose
 
 ## Quick Start
@@ -65,7 +65,7 @@ kahaniyaa/
 2. **Configure Environment**
    ```bash
    cp .env.example .env
-   # Edit .env with your API keys
+   # Set LLM_API_KEY: create a free key at https://console.groq.com/keys
    ```
 
 3. **Run All Microservices**
@@ -79,6 +79,7 @@ kahaniyaa/
    ```
 
 5. **Access Services**
+   - App: http://localhost:3000
    - API Gateway: http://localhost:8000
    - Auth Service: http://localhost:8001
    - Story Service: http://localhost:8002
@@ -86,6 +87,8 @@ kahaniyaa/
    - Vision Service: http://localhost:8004
 
 ### Monolithic Backend (Legacy)
+
+This version still needs a paid OpenAI key and does not work with the current frontend.
 
 1. **Setup**
    ```bash

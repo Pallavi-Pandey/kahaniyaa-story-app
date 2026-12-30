@@ -5,15 +5,26 @@ This guide helps you configure the environment variables required for the Kahani
 
 ## Required Environment Variables
 
-### 1. OpenAI Configuration (Story Service)
+### 1. Story writer and picture reader (Story and Vision Services)
 ```bash
-OPENAI_API_KEY=your_openai_api_key_here
+LLM_API_KEY=your_groq_api_key_here
 ```
-- **Purpose**: Used by the Story Service for AI-powered story generation
-- **How to get**: Sign up at [OpenAI Platform](https://platform.openai.com/) and create an API key
-- **Cost**: Pay-per-use pricing based on tokens consumed
+- **Purpose**: Writes the stories and describes uploaded pictures
+- **Default provider**: [Groq](https://console.groq.com/keys), which has a free plan with daily and per-minute limits
+- **Other providers**: Anything with an OpenAI-compatible API. Set `LLM_BASE_URL`, `LLM_MODEL` and `VISION_MODEL`
+- **Fully local and free**: Install [Ollama](https://ollama.com), then:
+  ```bash
+  ollama pull qwen3:8b && ollama pull qwen3-vl:8b
+  ```
+  ```bash
+  LLM_API_KEY=ollama
+  LLM_BASE_URL=http://host.docker.internal:11434/v1
+  LLM_MODEL=qwen3:8b
+  VISION_MODEL=qwen3-vl:8b
+  ```
 
-### 2. Azure Speech Services (TTS Service)
+### 2. Azure Speech Services (TTS Service, optional)
+Without these, stories are read aloud with the voices built into the browser, which is free.
 ```bash
 AZURE_SPEECH_KEY=your_azure_speech_key_here
 AZURE_SPEECH_REGION=your_azure_region_here
@@ -25,18 +36,7 @@ AZURE_SPEECH_REGION=your_azure_region_here
   3. Copy the key and region from the resource overview
 - **Supported regions**: eastus, westus2, westeurope, etc.
 
-### 3. Azure Computer Vision (Vision Service)
-```bash
-AZURE_VISION_KEY=your_azure_vision_key_here
-AZURE_VISION_ENDPOINT=https://your-resource-name.cognitiveservices.azure.com/
-```
-- **Purpose**: Used by the Vision Service for image analysis and description
-- **How to get**:
-  1. Create an Azure account at [Azure Portal](https://portal.azure.com/)
-  2. Create a "Computer Vision" resource
-  3. Copy the key and endpoint from the resource overview
-
-### 4. Database Configuration
+### 3. Database Configuration
 ```bash
 DATABASE_URL=postgresql://postgres:postgres@postgres:5432/kahaniyaa
 REDIS_URL=redis://redis:6379/0
@@ -45,7 +45,7 @@ REDIS_URL=redis://redis:6379/0
 - **Default**: Pre-configured for Docker Compose setup
 - **Modify**: Only if using external database services
 
-### 5. JWT Authentication
+### 4. JWT Authentication
 ```bash
 JWT_SECRET_KEY=your_super_secret_jwt_key_here_minimum_32_characters
 JWT_ALGORITHM=HS256
@@ -69,16 +69,12 @@ JWT_EXPIRATION_HOURS=24
 
 3. Fill in all the required values:
    ```bash
-   # OpenAI Configuration
-   OPENAI_API_KEY=sk-your-openai-key-here
+   # Story writer and picture reader
+   LLM_API_KEY=your-groq-key-here
    
-   # Azure Speech Services
+   # Azure Speech Services (optional)
    AZURE_SPEECH_KEY=your-speech-key-here
    AZURE_SPEECH_REGION=eastus
-   
-   # Azure Computer Vision
-   AZURE_VISION_KEY=your-vision-key-here
-   AZURE_VISION_ENDPOINT=https://your-resource.cognitiveservices.azure.com/
    
    # JWT Configuration
    JWT_SECRET_KEY=your-super-secret-jwt-key-minimum-32-chars
@@ -92,11 +88,9 @@ JWT_EXPIRATION_HOURS=24
 
 ### Option 2: Export Environment Variables
 ```bash
-export OPENAI_API_KEY="sk-your-openai-key-here"
+export LLM_API_KEY="your-groq-key-here"
 export AZURE_SPEECH_KEY="your-speech-key-here"
 export AZURE_SPEECH_REGION="eastus"
-export AZURE_VISION_KEY="your-vision-key-here"
-export AZURE_VISION_ENDPOINT="https://your-resource.cognitiveservices.azure.com/"
 export JWT_SECRET_KEY="your-super-secret-jwt-key-minimum-32-chars"
 ```
 
@@ -169,10 +163,9 @@ curl -X POST http://localhost:8000/v1/tts/generate \
 
 ## Cost Optimization
 
-### OpenAI API
-- Use GPT-3.5-turbo for cost efficiency
-- Implement request caching for repeated queries
-- Set reasonable token limits
+### Story writer
+- The default Groq plan is free; stories fail with a clear message once its limit is reached
+- Ollama has no limits, but needs a reasonably powerful computer
 
 ### Azure Services
 - Choose appropriate pricing tiers

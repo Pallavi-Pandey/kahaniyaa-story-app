@@ -7,7 +7,7 @@ Complete guide for running the Kahaniyaa multilingual storytelling platform.
 ### Prerequisites
 - Docker and Docker Compose installed
 - Node.js 18+ (for development mode)
-- API keys for OpenAI and Azure services
+- A free Groq API key (or Ollama); Azure Speech is optional
 
 ### 1. Environment Setup
 
@@ -24,16 +24,12 @@ nano .env
 
 Required environment variables:
 ```bash
-# OpenAI (for story generation)
-OPENAI_API_KEY=your_openai_api_key
+# Story writer and picture reader (free key: https://console.groq.com/keys)
+LLM_API_KEY=your_groq_api_key
 
-# Azure Speech Services (for TTS)
+# Azure Speech Services (optional; the browser's voices are used otherwise)
 AZURE_SPEECH_KEY=your_azure_speech_key
 AZURE_SPEECH_REGION=your_azure_region
-
-# Azure Computer Vision (for image analysis)
-AZURE_VISION_KEY=your_azure_vision_key
-AZURE_VISION_ENDPOINT=your_azure_vision_endpoint
 
 # Database
 DATABASE_URL=postgresql://postgres:postgres@postgres:5432/kahaniyaa
@@ -249,7 +245,7 @@ npm run lint
 3. **API key issues**
    ```bash
    # Verify environment variables
-   docker-compose -f docker-compose.microservices.yml exec story-service env | grep OPENAI
+   docker-compose -f docker-compose.microservices.yml exec story-service env | grep LLM
    ```
 
 4. **Database connection issues**
@@ -264,7 +260,7 @@ npm run lint
 ### Service-Specific Issues
 
 **Story Service:**
-- Verify OpenAI API key is valid
+- Verify LLM_API_KEY is valid
 - Check API quota and billing
 - Review story service logs
 
@@ -274,7 +270,7 @@ npm run lint
 - Monitor audio generation logs
 
 **Vision Service:**
-- Verify Azure Computer Vision credentials
+- Verify LLM_API_KEY and VISION_MODEL
 - Check image format support
 - Review vision processing logs
 
