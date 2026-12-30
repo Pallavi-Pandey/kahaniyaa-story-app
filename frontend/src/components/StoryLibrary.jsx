@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Search } from 'lucide-react';
-import { formatDate, languageOf, readingMinutes } from '../lib/story';
+import StoryCard from './StoryCard';
 
 const StoryLibrary = ({ stories }) => {
   const [query, setQuery] = useState('');
@@ -29,20 +29,7 @@ const StoryLibrary = ({ stories }) => {
       {shown.length === 0 && <p className="py-12 text-center text-gray-600">No stories match “{query.trim()}”.</p>}
 
       <ul className="grid gap-4 sm:grid-cols-2">
-        {shown.map((story) => (
-          <li key={story.id}>
-            <a
-              href={`#/story/${story.id}`}
-              className="flex h-full flex-col rounded-lg border border-gray-200 bg-white p-5 transition-colors hover:border-primary-500"
-            >
-              <h2 lang={story.language} className="mb-2 text-xl font-semibold">{story.title}</h2>
-              <p lang={story.language} className="mb-4 line-clamp-3 leading-relaxed text-gray-700">{story.content}</p>
-              <p className="mt-auto text-sm text-gray-600">
-                {languageOf(story.language).name} · {readingMinutes(story)} min read · {formatDate(story.created_at)}
-              </p>
-            </a>
-          </li>
-        ))}
+        {shown.map((story) => <li key={story.id}><StoryCard story={story} /></li>)}
       </ul>
     </>
   );
