@@ -6,6 +6,7 @@ import { capitalize, languageOf, paragraphsOf, readSaved, readingMinutes, save }
 
 const SIZES = ['text-lg', 'text-xl', 'text-2xl', 'text-3xl'];
 
+// Without onDelete, this is one of the built-in examples
 const StoryDisplay = ({ story, onDelete }) => {
   const [size, setSize] = useState(() => {
     const saved = readSaved('kahaniyaa.textSize', 1);
@@ -47,12 +48,12 @@ const StoryDisplay = ({ story, onDelete }) => {
     <article className="mx-auto max-w-2xl">
       <a href="#/" className="mb-6 inline-flex items-center gap-1 rounded py-2 text-primary-700 hover:underline">
         <ArrowLeft className="h-4 w-4" aria-hidden="true" />
-        All stories
+        {onDelete ? 'All stories' : 'Back'}
       </a>
 
       <h1 lang={story.language} className="mb-3 text-3xl font-bold leading-snug sm:text-4xl">{story.title}</h1>
       <p className="mb-6 text-gray-600">
-        {languageOf(story.language).name} · {capitalize(story.tone)} · {readingMinutes(story)} min read
+        {!onDelete && 'Example · '}{languageOf(story.language).name} · {capitalize(story.tone)} · {readingMinutes(story)} min read
       </p>
 
       <Narration story={story} />
@@ -68,7 +69,7 @@ const StoryDisplay = ({ story, onDelete }) => {
           {copied ? <Check className="mr-2 h-4 w-4" aria-hidden="true" /> : <Copy className="mr-2 h-4 w-4" aria-hidden="true" />}
           <span aria-live="polite">{copied ? 'Copied' : 'Copy story'}</span>
         </button>
-        {confirming ? (
+        {onDelete && (confirming ? (
           <span className="flex flex-wrap items-center gap-2 sm:ml-auto">
             <span className="text-sm">Delete for good?</span>
             <button className="btn h-11 bg-red-700 px-4 text-white hover:bg-red-800" disabled={deleting} onClick={remove}>
@@ -81,12 +82,12 @@ const StoryDisplay = ({ story, onDelete }) => {
             <Trash2 className="mr-2 h-4 w-4" aria-hidden="true" />
             Delete
           </button>
-        )}
+        ))}
       </div>
 
       {error && <p role="alert" className="alert mb-6">{error}</p>}
 
-      {story.language === 'ta' && (
+      {onDelete && story.language === 'ta' && (
         <p className="mb-6 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
           The AI still makes mistakes in Tamil. Read the story through before you share it.
         </p>
@@ -95,6 +96,10 @@ const StoryDisplay = ({ story, onDelete }) => {
       <div lang={story.language} className={`space-y-5 leading-relaxed ${SIZES[size]}`}>
         {paragraphsOf(story).map((paragraph, index) => <p key={index}>{paragraph}</p>)}
       </div>
+
+      {!onDelete && (
+        <a href="#/new" className="btn-primary mt-10 h-12 px-5 text-base">Write your own story</a>
+      )}
     </article>
   );
 };

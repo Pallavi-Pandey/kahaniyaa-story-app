@@ -2,6 +2,8 @@
 
 Create stories in English, Hindi and Tamil from an idea, a picture or a few characters. Read them, or listen to them.
 
+**Try it:** https://kahaniyaa.vercel.app
+
 Visitors can make 3 stories without an account. After that they sign up, and their stories move into the account.
 
 ## Run it on your computer
