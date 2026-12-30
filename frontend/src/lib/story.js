@@ -51,6 +51,8 @@ export const paragraphsOf = (story) => story.content.split('\n').map((p) => p.tr
 export const formatDate = (value) =>
   new Date(value).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
 
+export const DRAFT = 'kahaniyaa.draft'; // Where the unfinished story is saved
+
 // Storage can be blocked or full; the app works without it
 export const readSaved = (key, fallback) => {
   try {

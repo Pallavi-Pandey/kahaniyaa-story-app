@@ -46,6 +46,8 @@ done
 if [ ! -f ".env" ]; then
     echo "Creating .env file from template..."
     cp .env.example .env
+    # Every installation needs its own secret for log ins
+    printf '\nJWT_SECRET_KEY=%s\n' "$(openssl rand -hex 32)" >> .env
     echo "Please edit .env file with your API keys and configuration"
 else
     echo ".env file already exists"

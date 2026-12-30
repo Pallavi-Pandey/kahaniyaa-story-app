@@ -47,12 +47,11 @@ REDIS_URL=redis://redis:6379/0
 
 ### 4. JWT Authentication
 ```bash
-JWT_SECRET_KEY=your_super_secret_jwt_key_here_minimum_32_characters
-JWT_ALGORITHM=HS256
-JWT_EXPIRATION_HOURS=24
+JWT_SECRET_KEY=
 ```
 - **Purpose**: Used by Auth Service for secure token generation
-- **Generate**: Use a strong random string (minimum 32 characters)
+- **Generate**: Run `openssl rand -hex 32`. The app does not start without a real value
+- **Changing it** logs everyone out, and visitors lose their trial stories
 
 ## Setup Instructions
 
@@ -77,9 +76,7 @@ JWT_EXPIRATION_HOURS=24
    AZURE_SPEECH_REGION=eastus
    
    # JWT Configuration
-   JWT_SECRET_KEY=your-super-secret-jwt-key-minimum-32-chars
-   JWT_ALGORITHM=HS256
-   JWT_EXPIRATION_HOURS=24
+   JWT_SECRET_KEY=the-output-of-openssl-rand-hex-32
    
    # Database URLs (default for Docker)
    DATABASE_URL=postgresql://postgres:postgres@postgres:5432/kahaniyaa
@@ -91,7 +88,7 @@ JWT_EXPIRATION_HOURS=24
 export LLM_API_KEY="your-groq-key-here"
 export AZURE_SPEECH_KEY="your-speech-key-here"
 export AZURE_SPEECH_REGION="eastus"
-export JWT_SECRET_KEY="your-super-secret-jwt-key-minimum-32-chars"
+export JWT_SECRET_KEY="$(openssl rand -hex 32)"
 ```
 
 ## Testing Configuration

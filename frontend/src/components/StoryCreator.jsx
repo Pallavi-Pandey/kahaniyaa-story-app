@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react';
 import { Image, PenLine, Plus, Users, Wand2, X } from 'lucide-react';
 import LoadingSpinner from './LoadingSpinner';
-import { errorMessage, storyAPI, visionAPI } from '../services/api';
-import { AUDIENCES, IDEAS, LANGUAGES, LENGTHS, TONES, capitalize, readSaved, save } from '../lib/story';
+import { authAPI, errorMessage, storyAPI, visionAPI } from '../services/api';
+import { AUDIENCES, DRAFT, IDEAS, LANGUAGES, LENGTHS, TONES, capitalize, readSaved, save } from '../lib/story';
 
-const DRAFT = 'kahaniyaa.draft';
 const MAX_IMAGE_MB = 10;
 
 const EMPTY = {
@@ -26,7 +25,7 @@ const START_WITH = [
   { value: 'characters', icon: Users, label: 'Characters' },
 ];
 
-const StoryCreator = ({ onStoryCreated }) => {
+const StoryCreator = ({ onStoryCreated, usage, onUsageChange }) => {
   const [form, setForm] = useState(() => ({ ...EMPTY, ...readSaved(DRAFT, {}) }));
   const [image, setImage] = useState(null); // { file, preview }
   const [step, setStep] = useState(''); // What is happening now; empty when idle
@@ -49,6 +48,8 @@ const StoryCreator = ({ onStoryCreated }) => {
     setError('');
     setImage({ file, preview: URL.createObjectURL(file) });
   };
+
+  const trialOver = Boolean(usage?.guest && usage.remaining === 0);
 
   const missing = () => {
     if (form.inputType === 'scenario' && !form.scenario.trim()) return 'Write your idea first, or pick one of the examples.';
@@ -81,6 +82,7 @@ const StoryCreator = ({ onStoryCreated }) => {
 
     setStep('Writing your story…');
     try {
+      await authAPI.ensureSession();
       const input = await buildInput();
       if (!input) {
         setError("We couldn't make out this picture. Describe it in a sentence, then try again.");
@@ -108,6 +110,7 @@ const StoryCreator = ({ onStoryCreated }) => {
       onStoryCreated(story);
     } catch (err) {
       setError(errorMessage(err));
+      onUsageChange();
     } finally {
       setStep('');
     }
@@ -115,7 +118,22 @@ const StoryCreator = ({ onStoryCreated }) => {
 
   return (
     <form onSubmit={submit} className="mx-auto max-w-2xl">
-      <h1 className="mb-6 text-3xl font-bold">New story</h1>
+      <h1 className="mb-4 text-3xl font-bold">New story</h1>
+      {usage?.guest && !trialOver && (
+        <p className="mb-6 text-gray-600">
+          Free trial: {usage.remaining} of {usage.limit} stories left, no account needed.
+        </p>
+      )}
+      {trialOver && (
+        <div className="mb-6 rounded-lg border border-primary-300 bg-primary-50 p-5">
+          <h2 className="mb-1 text-lg font-semibold">You&apos;ve used your free trial</h2>
+          <p className="mb-4">Sign up for free to create more. The stories you made come with you.</p>
+          <div className="flex flex-wrap gap-2">
+            <a href="#/signup" className="btn-primary h-12 px-5">Sign up</a>
+            <a href="#/login" className="btn-outline h-12 px-5">Log in</a>
+          </div>
+        </div>
+      )}
 
       <fieldset disabled={Boolean(step)} className="space-y-6">
         <Choice legend="Start with" name="inputType" value={form.inputType} options={START_WITH}
@@ -206,7 +224,7 @@ const StoryCreator = ({ onStoryCreated }) => {
       {error && <p role="alert" className="alert mt-6">{error}</p>}
 
       <div className="mt-6 flex gap-3">
-        <button type="submit" disabled={Boolean(step)} className="btn-primary h-12 flex-1 text-base">
+        <button type="submit" disabled={Boolean(step) || trialOver} className="btn-primary h-12 flex-1 text-base">
           {step ? <LoadingSpinner text={step} /> : (
             <>
               <Wand2 className="mr-2 h-5 w-5" aria-hidden="true" />

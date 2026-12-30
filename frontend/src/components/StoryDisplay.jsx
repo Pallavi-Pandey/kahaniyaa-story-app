@@ -86,6 +86,12 @@ const StoryDisplay = ({ story, onDelete }) => {
 
       {error && <p role="alert" className="alert mb-6">{error}</p>}
 
+      {story.language === 'ta' && (
+        <p className="mb-6 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">
+          The AI still makes mistakes in Tamil. Read the story through before you share it.
+        </p>
+      )}
+
       <div lang={story.language} className={`space-y-5 leading-relaxed ${SIZES[size]}`}>
         {paragraphsOf(story).map((paragraph, index) => <p key={index}>{paragraph}</p>)}
       </div>

@@ -4,17 +4,18 @@ Kahaniyaa Story Service
 Handles story generation from scenarios, images, and characters
 """
 
-from fastapi import FastAPI, HTTPException, Depends
+import jwt
+from fastapi import FastAPI, HTTPException, Depends, Header
 from pydantic import BaseModel, Field, ValidationError
 from typing import Dict, List, Optional, Any
 import os
-import sys
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 # Import required libraries
 import openai
 import sqlite3
+import unicodedata
 import uuid
 from contextlib import closing
 
@@ -36,33 +37,44 @@ def configured(name: str, default: str = "") -> str:
 
 # Any service with an OpenAI-compatible API works: Groq (free plan), Ollama (free, local), OpenAI...
 LLM_API_KEY = configured("LLM_API_KEY")
-LLM_BASE_URL = configured("LLM_BASE_URL", "https://api.groq.com/openai/v1")
+GROQ_URL = "https://api.groq.com/openai/v1"
+LLM_BASE_URL = configured("LLM_BASE_URL", GROQ_URL)
 LLM_MODEL = configured("LLM_MODEL", "openai/gpt-oss-120b")
+# On Groq, Qwen writes clearly better Tamil than the main model
+TAMIL_MODEL = configured("TAMIL_MODEL", "qwen/qwen3.8-27b" if LLM_BASE_URL == GROQ_URL else LLM_MODEL)
+
+JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY", "")
+if len(JWT_SECRET_KEY) < 32 or JWT_SECRET_KEY.startswith("your"):
+    raise SystemExit("Set JWT_SECRET_KEY in .env to a random value: openssl rand -hex 32")
+
+# Free AI plans are small, so everyone shares them fairly
+GUEST_STORY_LIMIT = int(os.getenv("GUEST_STORY_LIMIT") or 3)          # per visitor, in total
+GUEST_DAILY_LIMIT = int(os.getenv("GUEST_DAILY_LIMIT") or 40)         # all visitors together, per day
+USER_DAILY_LIMIT = int(os.getenv("USER_DAILY_LIMIT") or 20)           # per account, per day
 
 LANGUAGE_NAMES = {"en": "English", "hi": "Hindi", "ta": "Tamil"}
 
 
 class LLMService:
-    async def generate_story(self, system_prompt: str, user_prompt: str, length: int) -> str:
+    async def generate_story(self, system_prompt: str, user_prompt: str, max_tokens: int, model: str = LLM_MODEL) -> str:
         if not LLM_API_KEY:
             raise HTTPException(
                 status_code=503,
                 detail="Story writing isn't set up yet. Add a free LLM_API_KEY to the .env file and restart."
             )
         # "low" is faster, but gives noticeably worse Hindi and Tamil
-        extra = {"reasoning_effort": "medium"} if "gpt-oss" in LLM_MODEL else None
+        extra = {"reasoning_effort": "medium"} if "gpt-oss" in model else None
         try:
             async with openai.AsyncOpenAI(
                 api_key=LLM_API_KEY, base_url=LLM_BASE_URL, timeout=100.0, max_retries=0
             ) as client:
                 response = await client.chat.completions.create(
-                    model=LLM_MODEL,
+                    model=model,
                     messages=[
                         {"role": "system", "content": system_prompt},
                         {"role": "user", "content": user_prompt}
                     ],
-                    # Hindi and Tamil need several tokens per word. Stay below Groq's 8,000 per minute.
-                    max_tokens=1000 + length * 6,
+                    max_tokens=max_tokens,
                     temperature=0.8,
                     extra_body=extra
                 )
@@ -81,6 +93,23 @@ class LLMService:
             raise HTTPException(status_code=502, detail="The story came back empty. Please try again.")
         return content
 
+    async def generate_tamil(self, system_prompt: str, user_prompt: str, max_tokens: int) -> str:
+        """Use the Tamil model, or the main one when its small free allowance has run out"""
+        if TAMIL_MODEL != LLM_MODEL:
+            try:
+                return await self.generate_story(system_prompt, user_prompt, max_tokens, TAMIL_MODEL)
+            except HTTPException as e:
+                logger.warning(f"{TAMIL_MODEL} failed ({e.detail}); using {LLM_MODEL}")
+        return await self.generate_story(system_prompt, user_prompt, max_tokens)
+
+
+def remove_foreign_letters(text: str, language: str) -> str:
+    """Models sometimes slip a word from another script, such as Chinese, into a story"""
+    scripts = {"hi": ("DEVANAGARI", "LATIN"), "ta": ("TAMIL", "LATIN")}.get(language)
+    if not scripts:
+        return text
+    return "".join(c for c in text if not c.isalpha() or unicodedata.name(c, "").startswith(scripts))
+
 
 def split_title(text: str) -> tuple:
     """Split the model's reply into (title, body). The prompt asks for the title on line one."""
@@ -94,14 +123,30 @@ def split_title(text: str) -> tuple:
 
 
 class PromptTemplates:
+    FORMAT = (
+        "Put only the story's title on the first line, then a blank line, then the story in short paragraphs. "
+        "Use plain text without Markdown."
+    )
+
+    EXPLAIN_IDEA = (
+        "Translate this story request into plain English. Keep every detail, above all the words that describe "
+        "the characters. Reply with only the translation."
+    )
+
+    TAMIL_RETELLING = (
+        "You are a Tamil children's author. Retell the story below in Tamil, the way a grandmother in Tamil Nadu "
+        "would tell it: short, simple, grammatically correct sentences with everyday words. Do not translate word "
+        "for word. Keep the plot and the characters. Use only Tamil script. " + FORMAT
+    )
+
     @staticmethod
     def system_prompt(language: str, tone: str, audience: str, length: int) -> str:
         return (
             f"You are a creative storyteller. Write a {tone} story for this audience: {audience}. "
             f"Write entirely in {LANGUAGE_NAMES.get(language, language)}, about {length} words long. "
             "Use simple, natural wording that a native speaker would use when telling a story aloud. "
-            "Put only the story's title on the first line, then a blank line, then the story in short paragraphs. "
-            "Use plain text without Markdown. Keep the content suitable for the audience."
+            "Stay close to the idea you are given. Keep the content suitable for the audience. "
+            + PromptTemplates.FORMAT
         )
 
     @staticmethod
@@ -170,30 +215,85 @@ def connect():
 
 with connect() as db, db:
     db.execute("CREATE TABLE IF NOT EXISTS stories (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, data TEXT NOT NULL)")
+    if "owner" not in [column[1] for column in db.execute("PRAGMA table_info(stories)")]:
+        # Stories from before accounts existed have no owner until the first account claims them
+        db.execute("ALTER TABLE stories ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
+    db.execute("CREATE INDEX IF NOT EXISTS stories_owner ON stories (owner, created_at)")
+    # Kept apart from the stories, so that deleting a story does not give back a trial
+    db.execute("CREATE TABLE IF NOT EXISTS usage (owner TEXT NOT NULL, guest INTEGER NOT NULL, created_at TEXT NOT NULL)")
 
 
-def save_story(story: Story) -> None:
+class Owner(BaseModel):
+    id: str
+    guest: bool
+
+
+def read_token(token: str) -> Owner:
+    try:
+        payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=["HS256"])
+        return Owner(id=payload["sub"], guest=payload["guest"])
+    except (jwt.InvalidTokenError, KeyError):
+        raise HTTPException(status_code=401, detail="Please log in again.")
+
+
+def current_owner(authorization: str = Header("")) -> Owner:
+    return read_token(authorization.removeprefix("Bearer "))
+
+
+def day_ago() -> str:
+    return (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+
+
+def count_usage(db, owner: Owner) -> int:
+    since = "" if owner.guest else day_ago()
+    return db.execute("SELECT COUNT(*) FROM usage WHERE owner = ? AND created_at > ?", (owner.id, since)).fetchone()[0]
+
+
+def reserve_usage(owner: Owner) -> int:
+    """Count a story before writing it, so that parallel requests cannot pass the limit"""
     with connect() as db, db:
-        db.execute("INSERT INTO stories VALUES (?, ?, ?)",
-                   (story.id, story.created_at.isoformat(), story.model_dump_json()))
+        db.execute("BEGIN IMMEDIATE")
+        used = count_usage(db, owner)
+        if owner.guest:
+            if used >= GUEST_STORY_LIMIT:
+                raise HTTPException(status_code=403, detail="You've used your free trial. Sign up to create more stories.")
+            today = db.execute("SELECT COUNT(*) FROM usage WHERE guest = 1 AND created_at > ?", (day_ago(),)).fetchone()[0]
+            if today >= GUEST_DAILY_LIMIT:
+                raise HTTPException(status_code=403, detail="Today's free trials are used up. Sign up, or come back tomorrow.")
+        elif used >= USER_DAILY_LIMIT:
+            raise HTTPException(status_code=403, detail=f"You've made {USER_DAILY_LIMIT} stories in the last day. Come back tomorrow for more.")
+        return db.execute("INSERT INTO usage VALUES (?, ?, ?)",
+                          (owner.id, owner.guest, datetime.now(timezone.utc).isoformat())).lastrowid
 
 
-def load_story(story_id: str) -> Optional[Story]:
+def refund_usage(row_id: int) -> None:
+    with connect() as db, db:
+        db.execute("DELETE FROM usage WHERE rowid = ?", (row_id,))
+
+
+def save_story(story: Story, owner: Owner) -> None:
+    with connect() as db, db:
+        db.execute("INSERT INTO stories (id, created_at, data, owner) VALUES (?, ?, ?, ?)",
+                   (story.id, story.created_at.isoformat(), story.model_dump_json(), owner.id))
+
+
+def load_story(story_id: str, owner: Owner) -> Optional[Story]:
     with connect() as db:
-        row = db.execute("SELECT data FROM stories WHERE id = ?", (story_id,)).fetchone()
+        row = db.execute("SELECT data FROM stories WHERE id = ? AND owner = ?", (story_id, owner.id)).fetchone()
     return Story.model_validate_json(row[0]) if row else None
 
 
-def load_stories(skip: int, limit: int) -> List[Story]:
+def load_stories(owner: Owner, skip: int, limit: int) -> List[Story]:
     """Newest first"""
     with connect() as db:
-        rows = db.execute("SELECT data FROM stories ORDER BY created_at DESC LIMIT ? OFFSET ?", (limit, skip)).fetchall()
+        rows = db.execute("SELECT data FROM stories WHERE owner = ? ORDER BY created_at DESC LIMIT ? OFFSET ?",
+                          (owner.id, limit, skip)).fetchall()
     return [Story.model_validate_json(row[0]) for row in rows]
 
 
-def remove_story(story_id: str) -> bool:
+def remove_story(story_id: str, owner: Owner) -> bool:
     with connect() as db, db:
-        return db.execute("DELETE FROM stories WHERE id = ?", (story_id,)).rowcount > 0
+        return db.execute("DELETE FROM stories WHERE id = ? AND owner = ?", (story_id, owner.id)).rowcount > 0
 
 @app.get("/")
 async def root():
@@ -210,15 +310,25 @@ async def health_check():
     return {"status": "healthy", "service": "story-service", "configured": bool(LLM_API_KEY)}
 
 @app.post("/v1/stories/", response_model=Story)
-async def create_story(request: StoryRequest):
-    """Generate a new story based on input type"""
+async def create_story(request: StoryRequest, owner: Owner = Depends(current_owner)):
+    """Generate a new story, counting it towards the owner's limit only if it succeeds"""
+    usage_id = reserve_usage(owner)
+    try:
+        return await write_story(request, owner)
+    except BaseException:  # Includes the request being cancelled
+        refund_usage(usage_id)
+        raise
+
+
+async def write_story(request: StoryRequest, owner: Owner) -> Story:
+    prompt_language = "en" if request.language == "ta" else request.language
     try:
         # Generate prompts based on input type
         if request.input_type == "scenario":
             scenario_input = ScenarioInput(**request.input_data)
             prompts = PromptTemplates.get_scenario_prompt(
                 scenario_input.scenario,
-                request.language,
+                prompt_language,
                 request.tone,
                 request.target_audience,
                 request.length
@@ -228,7 +338,7 @@ async def create_story(request: StoryRequest):
             prompts = PromptTemplates.get_image_prompt(
                 image_input.image_description or "not available",
                 image_input.user_description or "none",
-                request.language,
+                prompt_language,
                 request.tone,
                 request.target_audience,
                 request.length
@@ -239,7 +349,7 @@ async def create_story(request: StoryRequest):
                 characters_input.characters,
                 characters_input.setting or "",
                 characters_input.conflict or "",
-                request.language,
+                prompt_language,
                 request.tone,
                 request.target_audience,
                 request.length
@@ -248,11 +358,24 @@ async def create_story(request: StoryRequest):
             raise HTTPException(status_code=400, detail="Invalid input_type")
 
         # Generate story using LLM
-        story_content = await llm_service.generate_story(
-            prompts["system"],
-            prompts["user"],
-            request.length
-        )
+        # Token limits stay below the 8,000 per minute of Groq's free plan, even for the longest story
+        if request.language == "ta":
+            # The main model misreads Tamil ideas and loses its thread when writing in Tamil. So the idea is
+            # translated first, the story is drafted in plain English, and the draft is then retold in Tamil.
+            idea = await llm_service.generate_tamil(PromptTemplates.EXPLAIN_IDEA, prompts["user"], 1000)
+            draft = await llm_service.generate_story(
+                prompts["system"] + " Use short, simple sentences and everyday words, without idioms or wordplay.",
+                idea,
+                1000 + request.length * 2
+            )
+            story_content = await llm_service.generate_tamil(
+                PromptTemplates.TAMIL_RETELLING, draft, 1000 + request.length * 4
+            )
+        else:
+            story_content = await llm_service.generate_story(
+                prompts["system"], prompts["user"], 1000 + request.length * 6
+            )
+        story_content = remove_foreign_letters(story_content, request.language)
 
         title, story_content = split_title(story_content)
         
@@ -274,7 +397,7 @@ async def create_story(request: StoryRequest):
         )
 
         # Store story
-        save_story(story)
+        save_story(story, owner)
 
         return story
 
@@ -287,22 +410,22 @@ async def create_story(request: StoryRequest):
         raise HTTPException(status_code=500, detail="Something went wrong while creating the story.")
 
 @app.get("/v1/stories/{story_id}", response_model=Story)
-async def get_story(story_id: str):
+async def get_story(story_id: str, owner: Owner = Depends(current_owner)):
     """Retrieve a specific story"""
-    story = load_story(story_id)
+    story = load_story(story_id, owner)
     if not story:
         raise HTTPException(status_code=404, detail="Story not found")
     return story
 
 @app.get("/v1/stories/", response_model=List[Story])
-async def list_stories(skip: int = 0, limit: int = 10):
+async def list_stories(skip: int = 0, limit: int = 10, owner: Owner = Depends(current_owner)):
     """List all stories with pagination"""
-    return load_stories(skip, limit)
+    return load_stories(owner, skip, limit)
 
 @app.delete("/v1/stories/{story_id}")
-async def delete_story(story_id: str):
+async def delete_story(story_id: str, owner: Owner = Depends(current_owner)):
     """Delete a specific story"""
-    if not remove_story(story_id):
+    if not remove_story(story_id, owner):
         raise HTTPException(status_code=404, detail="Story not found")
     return {"message": "Story deleted successfully"}
 
@@ -364,24 +487,51 @@ async def get_sample_characters():
 
 # Frontend-expected endpoints
 @app.get("/v1/story/stories", response_model=List[Story])
-async def get_stories_frontend(skip: int = 0, limit: int = 10):
+async def get_stories_frontend(skip: int = 0, limit: int = 10, owner: Owner = Depends(current_owner)):
     """List all stories - frontend endpoint"""
-    return load_stories(skip, limit)
+    return load_stories(owner, skip, limit)
 
 @app.get("/v1/story/stories/{story_id}", response_model=Story)
-async def get_story_frontend(story_id: str):
+async def get_story_frontend(story_id: str, owner: Owner = Depends(current_owner)):
     """Retrieve a story - frontend endpoint"""
-    return await get_story(story_id)
+    return await get_story(story_id, owner)
 
 @app.delete("/v1/story/stories/{story_id}")
-async def delete_story_frontend(story_id: str):
+async def delete_story_frontend(story_id: str, owner: Owner = Depends(current_owner)):
     """Delete a story - frontend endpoint"""
-    return await delete_story(story_id)
+    return await delete_story(story_id, owner)
 
 @app.post("/v1/story/create", response_model=Story)
-async def create_story_frontend(request: StoryRequest):
+async def create_story_frontend(request: StoryRequest, owner: Owner = Depends(current_owner)):
     """Create a new story - frontend endpoint"""
-    return await create_story(request)
+    return await create_story(request, owner)
+
+@app.get("/v1/story/usage")
+async def get_usage(authorization: str = Header("")):
+    """How many stories the visitor or account can still create"""
+    owner = read_token(authorization.removeprefix("Bearer ")) if authorization else Owner(id="", guest=True)
+    limit = GUEST_STORY_LIMIT if owner.guest else USER_DAILY_LIMIT
+    with connect() as db:
+        used = count_usage(db, owner)
+    return {"guest": owner.guest, "limit": limit, "remaining": max(0, limit - used)}
+
+class ClaimRequest(BaseModel):
+    guest_token: Optional[str] = None
+
+@app.post("/v1/story/claim")
+async def claim_stories(request: ClaimRequest, owner: Owner = Depends(current_owner)):
+    """Move the visitor's trial stories into the account they just logged in to"""
+    if owner.guest:
+        raise HTTPException(status_code=403, detail="Log in first.")
+    sources = [""]  # Stories from before accounts existed go to the first account
+    if request.guest_token:
+        visitor = read_token(request.guest_token)
+        if visitor.guest:
+            sources.append(visitor.id)
+    with connect() as db, db:
+        moved = sum(db.execute("UPDATE stories SET owner = ? WHERE owner = ?", (owner.id, source)).rowcount
+                    for source in sources)
+    return {"moved": moved}
 
 @app.get("/v1/story/languages")
 async def get_story_languages():
