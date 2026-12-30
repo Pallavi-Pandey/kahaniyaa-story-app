@@ -17,12 +17,10 @@ import uuid
 # Add shared directory to path for imports
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-# Import Azure Computer Vision SDK
-from azure.cognitiveservices.vision.computervision import ComputerVisionClient
-from azure.cognitiveservices.vision.computervision.models import OperationStatusCodes
-from msrest.authentication import CognitiveServicesCredentials
 import io
-from PIL import Image
+import re
+import httpx
+from PIL import Image, ImageOps
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -34,137 +32,63 @@ app = FastAPI(
     version="1.0.0"
 )
 
-# Initialize Azure Computer Vision
-vision_key = os.getenv('AZURE_VISION_KEY')
-vision_endpoint = os.getenv('AZURE_VISION_ENDPOINT')
+def configured(name: str, default: str = "") -> str:
+    """Read a setting, ignoring blanks and the placeholders from .env.example"""
+    value = (os.getenv(name) or "").strip()
+    return default if not value or value.startswith(("your_", "https://your-")) else value
+
+
+# Same provider settings as the story service. The model must be able to read pictures.
+LLM_API_KEY = configured("LLM_API_KEY")
+LLM_BASE_URL = configured("LLM_BASE_URL", "https://api.groq.com/openai/v1")
+VISION_MODEL = configured("VISION_MODEL", "qwen/qwen3.8-27b")
+
+MAX_FILE_SIZE = 10 * 1024 * 1024
+
+
+def to_data_url(image_data: bytes) -> str:
+    """Shrink the picture and encode it, so that it stays within the provider's size limits"""
+    try:
+        image = ImageOps.exif_transpose(Image.open(io.BytesIO(image_data))).convert("RGB")
+    except (OSError, ValueError, Image.DecompressionBombError):
+        raise HTTPException(status_code=400, detail="This picture could not be opened. Try a JPG or PNG.")
+    image.thumbnail((1024, 1024))
+    buffer = io.BytesIO()
+    image.save(buffer, "JPEG", quality=85)
+    return "data:image/jpeg;base64," + base64.b64encode(buffer.getvalue()).decode()
+
 
 class VisionService:
-    def __init__(self):
-        if vision_key and vision_endpoint:
-            self.client = ComputerVisionClient(
-                vision_endpoint, 
-                CognitiveServicesCredentials(vision_key)
-            )
-        else:
-            self.client = None
-            logger.warning("Azure Vision credentials not configured")
-    
     async def analyze_image(self, image_url: str, user_description: str = None) -> dict:
-        if not self.client:
-            # Return mock analysis when credentials not available
-            return {
-                "description": f"Mock analysis: {user_description or 'A beautiful scene'}",
-                "tags": ["mock", "analysis", "placeholder"],
-                "objects": [],
-                "colors": ["blue", "green"],
-                "confidence": 0.8,
-                "analysis_time": 0.5
-            }
-        
+        """Describe a picture. An empty description means that it could not be read."""
+        result = {"description": "", "tags": [], "objects": [], "colors": []}
+        if not LLM_API_KEY:
+            return result
         try:
-            # Analyze image from URL
-            analysis = self.client.analyze_image(
-                image_url,
-                visual_features=['Description', 'Tags', 'Objects', 'Color']
-            )
-            
-            description = analysis.description.captions[0].text if analysis.description.captions else "No description available"
-            tags = [tag.name for tag in analysis.tags] if analysis.tags else []
-            objects = [{
-                "name": obj.object_property,
-                "confidence": obj.confidence,
-                "rectangle": {
-                    "x": obj.rectangle.x,
-                    "y": obj.rectangle.y,
-                    "w": obj.rectangle.w,
-                    "h": obj.rectangle.h
-                }
-            } for obj in analysis.objects] if analysis.objects else []
-            
-            colors = []
-            if analysis.color:
-                colors.extend(analysis.color.dominant_colors)
-                if analysis.color.accent_color:
-                    colors.append(analysis.color.accent_color)
-            
-            return {
-                "description": description,
-                "tags": tags,
-                "objects": objects,
-                "colors": colors,
-                "confidence": analysis.description.captions[0].confidence if analysis.description.captions else 0.0,
-                "analysis_time": 1.0
-            }
-            
-        except Exception as e:
-            logger.error(f"Azure Vision API error: {str(e)}")
-            return {
-                "description": f"Analysis failed: {user_description or 'Unable to analyze image'}",
-                "tags": ["error"],
-                "objects": [],
-                "colors": [],
-                "confidence": 0.0,
-                "analysis_time": 0.0
-            }
-    
+            async with httpx.AsyncClient(timeout=60.0) as client:
+                response = await client.post(
+                    f"{LLM_BASE_URL.rstrip('/')}/chat/completions",
+                    headers={"Authorization": f"Bearer {LLM_API_KEY}"},
+                    json={
+                        "model": VISION_MODEL,
+                        "max_tokens": 2000,
+                        "messages": [{"role": "user", "content": [
+                            {"type": "text", "text": "Describe this picture in three sentences for a storyteller: "
+                                                     "who or what is in it, the place, and the mood."},
+                            {"type": "image_url", "image_url": {"url": image_url}}
+                        ]}]
+                    }
+                )
+                response.raise_for_status()
+                text = response.json()["choices"][0]["message"]["content"] or ""
+                # Some models include their reasoning in the reply
+                result["description"] = re.sub(r"<think>.*?(</think>|$)", "", text, flags=re.S).strip()
+        except (httpx.HTTPError, KeyError, IndexError, ValueError) as e:
+            logger.error(f"Vision API error: {e!r}")
+        return result
+
     async def analyze_image_data(self, image_data: bytes, user_description: str = None) -> dict:
-        if not self.client:
-            # Return mock analysis when credentials not available
-            return {
-                "description": f"Mock analysis: {user_description or 'An uploaded image'}",
-                "tags": ["mock", "upload", "placeholder"],
-                "objects": [],
-                "colors": ["various"],
-                "confidence": 0.8,
-                "analysis_time": 0.5
-            }
-        
-        try:
-            # Analyze image from binary data
-            image_stream = io.BytesIO(image_data)
-            analysis = self.client.analyze_image_in_stream(
-                image_stream,
-                visual_features=['Description', 'Tags', 'Objects', 'Color']
-            )
-            
-            description = analysis.description.captions[0].text if analysis.description.captions else "No description available"
-            tags = [tag.name for tag in analysis.tags] if analysis.tags else []
-            objects = [{
-                "name": obj.object_property,
-                "confidence": obj.confidence,
-                "rectangle": {
-                    "x": obj.rectangle.x,
-                    "y": obj.rectangle.y,
-                    "w": obj.rectangle.w,
-                    "h": obj.rectangle.h
-                }
-            } for obj in analysis.objects] if analysis.objects else []
-            
-            colors = []
-            if analysis.color:
-                colors.extend(analysis.color.dominant_colors)
-                if analysis.color.accent_color:
-                    colors.append(analysis.color.accent_color)
-            
-            return {
-                "description": description,
-                "tags": tags,
-                "objects": objects,
-                "colors": colors,
-                "confidence": analysis.description.captions[0].confidence if analysis.description.captions else 0.0,
-                "analysis_time": 1.0
-            }
-            
-        except Exception as e:
-            logger.error(f"Azure Vision API error: {str(e)}")
-            return {
-                "description": f"Analysis failed: {user_description or 'Unable to analyze uploaded image'}",
-                "tags": ["error"],
-                "objects": [],
-                "colors": [],
-                "confidence": 0.0,
-                "analysis_time": 0.0
-            }
+        return await self.analyze_image(to_data_url(image_data), user_description)
 
 # Initialize vision service
 vision_service = VisionService()
@@ -207,7 +131,7 @@ async def root():
 @app.get("/health")
 async def health_check():
     """Health check endpoint"""
-    return {"status": "healthy", "service": "vision-service"}
+    return {"status": "healthy", "service": "vision-service", "configured": bool(LLM_API_KEY)}
 
 @app.post("/v1/vision/analyze", response_model=ImageAnalysisResponse)
 async def analyze_image(request: ImageAnalysisRequest):
@@ -254,12 +178,14 @@ async def upload_image(
     """Upload and analyze an image file for story generation"""
     try:
         # Validate file type
-        if not file.content_type.startswith('image/'):
+        if not (file.content_type or '').startswith('image/'):
             raise HTTPException(status_code=400, detail="File must be an image")
         
         # Read file content
         file_content = await file.read()
         file_size = len(file_content)
+        if file_size > MAX_FILE_SIZE:
+            raise HTTPException(status_code=413, detail="The picture must be smaller than 10 MB")
         
         # Generate unique filename
         image_id = str(uuid.uuid4())
@@ -293,9 +219,14 @@ async def upload_image(
         
         # Store image data
         images_db[image_id] = response
+
+        # Don't send the whole picture back to the browser
+        return response.model_copy(update={
+            "metadata": {k: v for k, v in response.metadata.items() if k != "image_data"}
+        })
         
-        return response
-        
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error uploading image: {str(e)}")
         raise HTTPException(status_code=500, detail=f"Image upload failed: {str(e)}")

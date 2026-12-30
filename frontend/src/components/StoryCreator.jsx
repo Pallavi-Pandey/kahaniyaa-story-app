@@ -1,396 +1,257 @@
-import React, { useState, useEffect } from 'react';
-import { Upload, Type, Users, Wand2, Languages, Volume2, Palette } from 'lucide-react';
-import { storyAPI, ttsAPI, visionAPI, apiUtils, mockData } from '../services/api';
+import { useEffect, useState } from 'react';
+import { Image, PenLine, Plus, Users, Wand2, X } from 'lucide-react';
 import LoadingSpinner from './LoadingSpinner';
+import { errorMessage, storyAPI, visionAPI } from '../services/api';
+import { AUDIENCES, IDEAS, LANGUAGES, LENGTHS, TONES, capitalize, readSaved, save } from '../lib/story';
+
+const DRAFT = 'kahaniyaa.draft';
+const MAX_IMAGE_MB = 10;
+
+const EMPTY = {
+  inputType: 'scenario',
+  scenario: '',
+  characters: [{ name: '', traits: '' }],
+  setting: '',
+  conflict: '',
+  pictureNote: '',
+  language: 'en',
+  tone: 'cheerful',
+  audience: 'kids',
+  length: 500,
+};
+
+const START_WITH = [
+  { value: 'scenario', icon: PenLine, label: 'An idea' },
+  { value: 'image', icon: Image, label: 'A picture' },
+  { value: 'characters', icon: Users, label: 'Characters' },
+];
 
 const StoryCreator = ({ onStoryCreated }) => {
-  const [inputType, setInputType] = useState('scenario');
-  const [formData, setFormData] = useState({
-    scenario: '',
-    characters: [{ name: '', traits: '' }],
-    setting: '',
-    conflict: '',
-    userDescription: '',
-    language: 'en',
-    tone: 'cheerful',
-    targetAudience: 'kids',
-    length: 500
-  });
-  const [imageFile, setImageFile] = useState(null);
-  const [imagePreview, setImagePreview] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const [form, setForm] = useState(() => ({ ...EMPTY, ...readSaved(DRAFT, {}) }));
+  const [image, setImage] = useState(null); // { file, preview }
+  const [step, setStep] = useState(''); // What is happening now; empty when idle
   const [error, setError] = useState('');
-  const [languages, setLanguages] = useState(mockData.languages);
-  const [tones, setTones] = useState(mockData.tones);
-  const [audiences, setAudiences] = useState(mockData.audiences);
 
-  useEffect(() => {
-    loadOptions();
-  }, []);
+  useEffect(() => save(DRAFT, form), [form]);
+  useEffect(() => () => image && URL.revokeObjectURL(image.preview), [image]);
 
-  const loadOptions = async () => {
-    try {
-      if (!apiUtils.mockMode) {
-        const [languagesRes, tonesRes, audiencesRes] = await Promise.all([
-          storyAPI.getSupportedLanguages(),
-          storyAPI.getSupportedTones(),
-          storyAPI.getTargetAudiences()
-        ]);
-        setLanguages(languagesRes.data.languages);
-        setTones(tonesRes.data.tones);
-        setAudiences(audiencesRes.data.audiences);
-      }
-    } catch (err) {
-      console.error('Failed to load options:', err);
-    }
-  };
+  const set = (field, value) => setForm((prev) => ({ ...prev, [field]: value }));
 
-  const handleInputChange = (field, value) => {
-    setFormData(prev => ({ ...prev, [field]: value }));
-  };
+  const setCharacter = (index, field, value) =>
+    set('characters', form.characters.map((c, i) => (i === index ? { ...c, [field]: value } : c)));
 
-  const handleCharacterChange = (index, field, value) => {
-    const newCharacters = [...formData.characters];
-    newCharacters[index][field] = value;
-    setFormData(prev => ({ ...prev, characters: newCharacters }));
-  };
-
-  const addCharacter = () => {
-    setFormData(prev => ({
-      ...prev,
-      characters: [...prev.characters, { name: '', traits: '' }]
-    }));
-  };
-
-  const removeCharacter = (index) => {
-    if (formData.characters.length > 1) {
-      const newCharacters = formData.characters.filter((_, i) => i !== index);
-      setFormData(prev => ({ ...prev, characters: newCharacters }));
-    }
-  };
-
-  const handleImageUpload = (event) => {
+  const pickImage = (event) => {
     const file = event.target.files[0];
-    if (file) {
-      setImageFile(file);
-      const reader = new FileReader();
-      reader.onload = (e) => setImagePreview(e.target.result);
-      reader.readAsDataURL(file);
-    }
-  };
-
-  const createStory = async () => {
-    setLoading(true);
+    event.target.value = ''; // Allows the same file to be picked again
+    if (!file) return;
+    if (!file.type.startsWith('image/')) return setError('Choose a picture file, such as a JPG or PNG.');
+    if (file.size > MAX_IMAGE_MB * 1024 * 1024) return setError(`Choose a picture smaller than ${MAX_IMAGE_MB} MB.`);
     setError('');
-
-    try {
-      let inputData = {};
-
-      if (inputType === 'scenario') {
-        inputData = { scenario: formData.scenario };
-      } else if (inputType === 'image') {
-        if (imageFile) {
-          const uploadFormData = apiUtils.createFormData(imageFile, {
-            user_description: formData.userDescription
-          });
-          const uploadRes = await visionAPI.uploadImage(uploadFormData);
-          inputData = {
-            user_description: formData.userDescription,
-            image_url: uploadRes.data.image_url
-          };
-        } else {
-          inputData = { user_description: formData.userDescription };
-        }
-      } else if (inputType === 'characters') {
-        inputData = {
-          characters: formData.characters.filter(char => char.name.trim()),
-          setting: formData.setting,
-          conflict: formData.conflict
-        };
-      }
-
-      const storyRequest = {
-        input_type: inputType,
-        input_data: inputData,
-        language: formData.language,
-        tone: formData.tone,
-        target_audience: formData.targetAudience,
-        length: formData.length
-      };
-
-      const response = await storyAPI.createStory(storyRequest);
-      onStoryCreated(response.data);
-      
-      // Reset form
-      setFormData({
-        scenario: '',
-        characters: [{ name: '', traits: '' }],
-        setting: '',
-        conflict: '',
-        userDescription: '',
-        language: 'en',
-        tone: 'cheerful',
-        targetAudience: 'kids',
-        length: 500
-      });
-      setImageFile(null);
-      setImagePreview(null);
-      
-    } catch (err) {
-      const errorInfo = apiUtils.handleError(err);
-      setError(errorInfo.message);
-    } finally {
-      setLoading(false);
-    }
+    setImage({ file, preview: URL.createObjectURL(file) });
   };
 
-  const renderScenarioInput = () => (
-    <div className="space-y-4">
-      <div className="form-group">
-        <label className="form-label">Story Scenario</label>
-        <textarea
-          className="textarea"
-          placeholder="Describe your story idea... (e.g., A brave little mouse goes on an adventure to find the magical cheese)"
-          value={formData.scenario}
-          onChange={(e) => handleInputChange('scenario', e.target.value)}
-          rows={4}
-        />
-      </div>
-    </div>
-  );
+  const missing = () => {
+    if (form.inputType === 'scenario' && !form.scenario.trim()) return 'Write your idea first, or pick one of the examples.';
+    if (form.inputType === 'image' && !image) return 'Choose a picture first.';
+    if (form.inputType === 'characters' && !form.characters.some((c) => c.name.trim())) return 'Name at least one character.';
+    return '';
+  };
 
-  const renderImageInput = () => (
-    <div className="space-y-4">
-      <div className="form-group">
-        <label className="form-label">Upload Image</label>
-        <div className="border-2 border-dashed border-gray-300 rounded-lg p-6 text-center hover:border-primary-400 transition-colors">
-          <input
-            type="file"
-            accept="image/*"
-            onChange={handleImageUpload}
-            className="hidden"
-            id="image-upload"
-          />
-          <label htmlFor="image-upload" className="cursor-pointer">
-            <Upload className="h-12 w-12 text-gray-400 mx-auto mb-4" />
-            <p className="text-gray-600">Click to upload an image</p>
-            <p className="text-sm text-gray-400">PNG, JPG, GIF up to 10MB</p>
-          </label>
-        </div>
-        {imagePreview && (
-          <div className="mt-4">
-            <img src={imagePreview} alt="Preview" className="max-w-full h-48 object-cover rounded-lg" />
-          </div>
-        )}
-      </div>
-      <div className="form-group">
-        <label className="form-label">Additional Description (Optional)</label>
-        <textarea
-          className="textarea"
-          placeholder="Add any additional context about the image..."
-          value={formData.userDescription}
-          onChange={(e) => handleInputChange('userDescription', e.target.value)}
-          rows={3}
-        />
-      </div>
-    </div>
-  );
+  const buildInput = async () => {
+    if (form.inputType === 'scenario') return { scenario: form.scenario.trim() };
+    if (form.inputType === 'characters') {
+      return {
+        characters: form.characters.filter((c) => c.name.trim()),
+        setting: form.setting.trim(),
+        conflict: form.conflict.trim(),
+      };
+    }
+    setStep('Looking at your picture…');
+    const upload = await visionAPI.upload(image.file);
+    const note = form.pictureNote.trim();
+    if (!upload.description && !note) return null;
+    return { user_description: note, image_description: upload.description, image_url: upload.image_url };
+  };
 
-  const renderCharactersInput = () => (
-    <div className="space-y-4">
-      <div className="form-group">
-        <label className="form-label">Characters</label>
-        {formData.characters.map((character, index) => (
-          <div key={index} className="flex space-x-2 mb-2">
-            <input
-              className="input flex-1"
-              placeholder="Character name"
-              value={character.name}
-              onChange={(e) => handleCharacterChange(index, 'name', e.target.value)}
-            />
-            <input
-              className="input flex-1"
-              placeholder="Character traits"
-              value={character.traits}
-              onChange={(e) => handleCharacterChange(index, 'traits', e.target.value)}
-            />
-            {formData.characters.length > 1 && (
-              <button
-                type="button"
-                onClick={() => removeCharacter(index)}
-                className="btn btn-outline px-3"
-              >
-                ×
-              </button>
-            )}
-          </div>
-        ))}
-        <button
-          type="button"
-          onClick={addCharacter}
-          className="btn btn-outline text-sm"
-        >
-          + Add Character
-        </button>
-      </div>
-      
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="form-group">
-          <label className="form-label">Setting</label>
-          <input
-            className="input"
-            placeholder="Where does the story take place?"
-            value={formData.setting}
-            onChange={(e) => handleInputChange('setting', e.target.value)}
-          />
-        </div>
-        <div className="form-group">
-          <label className="form-label">Conflict</label>
-          <input
-            className="input"
-            placeholder="What challenge do they face?"
-            value={formData.conflict}
-            onChange={(e) => handleInputChange('conflict', e.target.value)}
-          />
-        </div>
-      </div>
-    </div>
-  );
+  const submit = async (event) => {
+    event.preventDefault();
+    const problem = missing();
+    setError(problem);
+    if (problem) return;
+
+    setStep('Writing your story…');
+    try {
+      const input = await buildInput();
+      if (!input) {
+        setError("We couldn't make out this picture. Describe it in a sentence, then try again.");
+        return;
+      }
+      setStep('Writing your story…');
+      const story = await storyAPI.create({
+        input_type: form.inputType,
+        input_data: input,
+        language: form.language,
+        tone: form.tone,
+        target_audience: form.audience,
+        length: form.length,
+      });
+      // Keep the language, tone, audience and length for next time
+      setForm((prev) => ({
+        ...EMPTY,
+        inputType: prev.inputType,
+        language: prev.language,
+        tone: prev.tone,
+        audience: prev.audience,
+        length: prev.length,
+      }));
+      setImage(null);
+      onStoryCreated(story);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setStep('');
+    }
+  };
 
   return (
-    <div className="card">
-      <div className="card-header">
-        <h2 className="card-title">Create Your Story</h2>
-        <p className="card-description">
-          Choose how you'd like to create your story and customize the details
-        </p>
-      </div>
-      
-      <div className="card-content space-y-6">
-        {/* Input Type Selection */}
-        <div className="form-group">
-          <label className="form-label">Story Input Type</label>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {[
-              { type: 'scenario', icon: Type, label: 'Text Scenario', desc: 'Describe your story idea' },
-              { type: 'image', icon: Upload, label: 'Image Upload', desc: 'Upload an image for inspiration' },
-              { type: 'characters', icon: Users, label: 'Characters', desc: 'Define characters and setting' }
-            ].map(({ type, icon: Icon, label, desc }) => (
-              <button
-                key={type}
-                onClick={() => setInputType(type)}
-                className={`p-4 border-2 rounded-lg text-left transition-all ${
-                  inputType === type
-                    ? 'border-primary-500 bg-primary-50'
-                    : 'border-gray-200 hover:border-gray-300'
-                }`}
-              >
-                <Icon className="h-6 w-6 mb-2 text-primary-500" />
-                <h3 className="font-medium">{label}</h3>
-                <p className="text-sm text-gray-500">{desc}</p>
-              </button>
-            ))}
-          </div>
-        </div>
+    <form onSubmit={submit} className="mx-auto max-w-2xl">
+      <h1 className="mb-6 text-3xl font-bold">New story</h1>
 
-        {/* Dynamic Input Content */}
-        {inputType === 'scenario' && renderScenarioInput()}
-        {inputType === 'image' && renderImageInput()}
-        {inputType === 'characters' && renderCharactersInput()}
+      <fieldset disabled={Boolean(step)} className="space-y-6">
+        <Choice legend="Start with" name="inputType" value={form.inputType} options={START_WITH}
+          onChange={(value) => { set('inputType', value); setError(''); }} />
 
-        {/* Story Configuration */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="form-group">
-            <label className="form-label flex items-center space-x-2">
-              <Languages className="h-4 w-4" />
-              <span>Language</span>
-            </label>
-            <select
-              className="input"
-              value={formData.language}
-              onChange={(e) => handleInputChange('language', e.target.value)}
-            >
-              {languages.map(lang => (
-                <option key={lang.code} value={lang.code}>
-                  {lang.native_name}
-                </option>
+        {form.inputType === 'scenario' && (
+          <div>
+            <label htmlFor="scenario" className="form-label">What is the story about?</label>
+            <textarea id="scenario" className="textarea" rows={4} maxLength={1000} lang={form.language}
+              value={form.scenario} onChange={(e) => set('scenario', e.target.value)} />
+            <p className="mb-2 mt-3 text-sm text-gray-600">Or try one of these:</p>
+            <div className="flex flex-wrap gap-2">
+              {IDEAS[form.language].map((idea) => (
+                <button key={idea} type="button" lang={form.language} onClick={() => set('scenario', idea)}
+                  className="btn-outline px-3 py-2.5 text-left">
+                  {idea}
+                </button>
               ))}
-            </select>
-          </div>
-
-          <div className="form-group">
-            <label className="form-label flex items-center space-x-2">
-              <Palette className="h-4 w-4" />
-              <span>Tone</span>
-            </label>
-            <select
-              className="input"
-              value={formData.tone}
-              onChange={(e) => handleInputChange('tone', e.target.value)}
-            >
-              {tones.map(tone => (
-                <option key={tone} value={tone}>
-                  {tone.charAt(0).toUpperCase() + tone.slice(1)}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="form-group">
-            <label className="form-label flex items-center space-x-2">
-              <Users className="h-4 w-4" />
-              <span>Audience</span>
-            </label>
-            <select
-              className="input"
-              value={formData.targetAudience}
-              onChange={(e) => handleInputChange('targetAudience', e.target.value)}
-            >
-              {audiences.map(audience => (
-                <option key={audience} value={audience}>
-                  {audience.charAt(0).toUpperCase() + audience.slice(1)}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="form-group">
-            <label className="form-label">Length (words)</label>
-            <input
-              type="number"
-              className="input"
-              min="100"
-              max="1000"
-              step="50"
-              value={formData.length}
-              onChange={(e) => handleInputChange('length', parseInt(e.target.value))}
-            />
-          </div>
-        </div>
-
-        {error && (
-          <div className="p-4 bg-red-50 border border-red-200 rounded-lg">
-            <p className="text-red-600 text-sm">{error}</p>
+            </div>
           </div>
         )}
 
-        <button
-          onClick={createStory}
-          disabled={loading || !formData[inputType === 'scenario' ? 'scenario' : inputType === 'image' ? 'userDescription' : 'characters'].length}
-          className="btn btn-primary w-full py-3 text-lg"
-        >
-          {loading ? (
-            <LoadingSpinner size="sm" text="Creating your story..." />
-          ) : (
+        {form.inputType === 'image' && (
+          <div className="space-y-4">
+            {image && <img src={image.preview} alt="Your chosen picture" className="max-h-72 rounded-lg" />}
+            <div>
+              <input id="picture" type="file" accept="image/*" className="peer sr-only" onChange={pickImage} />
+              <label htmlFor="picture" className="btn-outline cursor-pointer px-4 py-3 peer-focus-visible:ring-2 peer-focus-visible:ring-primary-600">
+                <Image className="mr-2 h-5 w-5" aria-hidden="true" />
+                {image ? 'Choose another picture' : 'Choose a picture'}
+              </label>
+              <span className="ml-3 text-sm text-gray-600">Up to {MAX_IMAGE_MB} MB</span>
+            </div>
+            <div>
+              <label htmlFor="note" className="form-label">Anything to add? (optional)</label>
+              <textarea id="note" className="textarea" rows={2} maxLength={500} placeholder="The dog is called Moti"
+                value={form.pictureNote} onChange={(e) => set('pictureNote', e.target.value)} />
+            </div>
+          </div>
+        )}
+
+        {form.inputType === 'characters' && (
+          <div className="space-y-4">
+            <div>
+              <p className="form-label">Who is in it?</p>
+              {form.characters.map((character, index) => (
+                <div key={index} className="mb-3 flex gap-2">
+                  <div className="grid flex-1 gap-2 sm:grid-cols-2">
+                    <input className="input" placeholder="Name, e.g. Maya" aria-label={`Character ${index + 1} name`}
+                      value={character.name} onChange={(e) => setCharacter(index, 'name', e.target.value)} />
+                    <input className="input" placeholder="What are they like?" aria-label={`Character ${index + 1} description`}
+                      value={character.traits} onChange={(e) => setCharacter(index, 'traits', e.target.value)} />
+                  </div>
+                  {form.characters.length > 1 && (
+                    <button type="button" className="btn-outline h-12 w-12" aria-label={`Remove character ${index + 1}`}
+                      onClick={() => set('characters', form.characters.filter((_, i) => i !== index))}>
+                      <X className="h-5 w-5" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              ))}
+              {form.characters.length < 6 && (
+                <button type="button" className="btn-outline px-4 py-3"
+                  onClick={() => set('characters', [...form.characters, { name: '', traits: '' }])}>
+                  <Plus className="mr-1 h-4 w-4" aria-hidden="true" />
+                  Add character
+                </button>
+              )}
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field id="setting" label="Where does it happen? (optional)" value={form.setting} onChange={(v) => set('setting', v)} />
+              <Field id="conflict" label="What goes wrong? (optional)" value={form.conflict} onChange={(v) => set('conflict', v)} />
+            </div>
+          </div>
+        )}
+
+        <Choice legend="Language" name="language" value={form.language} onChange={(value) => set('language', value)}
+          options={LANGUAGES.map((l) => ({ value: l.code, label: l.name }))} />
+        <Choice legend="Length" name="length" value={form.length} options={LENGTHS} onChange={(value) => set('length', value)} />
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Select id="audience" label="For" value={form.audience} options={AUDIENCES} onChange={(v) => set('audience', v)} />
+          <Select id="tone" label="Mood" value={form.tone} onChange={(v) => set('tone', v)}
+            options={TONES.map((tone) => ({ value: tone, label: capitalize(tone) }))} />
+        </div>
+      </fieldset>
+
+      {error && <p role="alert" className="alert mt-6">{error}</p>}
+
+      <div className="mt-6 flex gap-3">
+        <button type="submit" disabled={Boolean(step)} className="btn-primary h-12 flex-1 text-base">
+          {step ? <LoadingSpinner text={step} /> : (
             <>
-              <Wand2 className="h-5 w-5 mr-2" />
-              Create Story
+              <Wand2 className="mr-2 h-5 w-5" aria-hidden="true" />
+              Create story
             </>
           )}
         </button>
+        <a href="#/" className="btn-outline h-12 px-5 text-base">{step ? 'Back to stories' : 'Cancel'}</a>
       </div>
-    </div>
+      {step && <p className="mt-3 text-center text-sm text-gray-600">This can take up to a minute.</p>}
+    </form>
   );
 };
+
+const Choice = ({ legend, name, value, options, onChange }) => (
+  <fieldset>
+    <legend className="form-label">{legend}</legend>
+    <div className="grid grid-cols-3 gap-2">
+      {options.map(({ value: option, label, hint, icon: Icon }) => (
+        <label key={option}
+          className="flex min-h-[3rem] cursor-pointer flex-col items-center justify-center rounded-lg border border-gray-300 bg-white px-2 py-2 text-center has-[:checked]:border-primary-700 has-[:checked]:bg-primary-50 has-[:checked]:font-semibold has-[:checked]:text-primary-800 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-primary-600 has-[:focus-visible]:ring-offset-2">
+          <input type="radio" className="sr-only" name={name} checked={value === option} onChange={() => onChange(option)} />
+          {Icon && <Icon className="mb-1 h-5 w-5" aria-hidden="true" />}
+          {label}
+          {hint && <span className="text-sm font-normal text-gray-600">{hint}</span>}
+        </label>
+      ))}
+    </div>
+  </fieldset>
+);
+
+const Field = ({ id, label, value, onChange }) => (
+  <div>
+    <label htmlFor={id} className="form-label">{label}</label>
+    <input id={id} className="input" maxLength={300} value={value} onChange={(e) => onChange(e.target.value)} />
+  </div>
+);
+
+const Select = ({ id, label, value, options, onChange }) => (
+  <div>
+    <label htmlFor={id} className="form-label">{label}</label>
+    <select id={id} className="input" value={value} onChange={(e) => onChange(e.target.value)}>
+      {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+    </select>
+  </div>
+);
 
 export default StoryCreator;

@@ -4,6 +4,9 @@ Kahaniyaa TTS Service
 Handles text-to-speech conversion with multilingual support
 """
 
+import asyncio
+from xml.sax.saxutils import escape
+
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 from typing import Dict, List, Optional
@@ -32,8 +35,14 @@ app = FastAPI(
 )
 
 # Initialize Azure Speech configuration
-speech_key = os.getenv('AZURE_SPEECH_KEY')
-speech_region = os.getenv('AZURE_SPEECH_REGION')
+def configured(name: str, default: str = "") -> str:
+    """Read a setting, ignoring blanks and the placeholders from .env.example"""
+    value = (os.getenv(name) or "").strip()
+    return default if not value or value.startswith(("your_", "https://your-")) else value
+
+
+speech_key = configured('AZURE_SPEECH_KEY')
+speech_region = configured('AZURE_SPEECH_REGION')
 
 class TTSService:
     def __init__(self):
@@ -43,25 +52,24 @@ class TTSService:
             self.speech_config = None
             logger.warning("Azure Speech credentials not configured")
     
-    async def generate_speech(self, text: str, voice_name: str, language: str) -> bytes:
+    def generate_speech(self, ssml: str) -> bytes:
+        """Turn SSML into WAV bytes. Blocking: call it from a worker thread."""
         if not self.speech_config:
-            # Return mock audio data when credentials not available
-            return b"Mock audio data - Azure Speech not configured"
-        
-        try:
-            self.speech_config.speech_synthesis_voice_name = voice_name
-            synthesizer = speechsdk.SpeechSynthesizer(speech_config=self.speech_config, audio_config=None)
-            
-            result = synthesizer.speak_text_async(text).get()
-            
-            if result.reason == speechsdk.ResultReason.SynthesizingAudioCompleted:
-                return result.audio_data
-            else:
-                logger.error(f"Speech synthesis failed: {result.reason}")
-                return b"Speech synthesis failed"
-        except Exception as e:
-            logger.error(f"Azure Speech error: {str(e)}")
-            return b"Speech synthesis error"
+            # The frontend reads the story with the browser's own voice instead
+            raise HTTPException(status_code=503, detail="Azure narration is not configured")
+
+        synthesizer = speechsdk.SpeechSynthesizer(speech_config=self.speech_config, audio_config=None)
+        result = synthesizer.speak_ssml_async(ssml).get()
+        if result.reason != speechsdk.ResultReason.SynthesizingAudioCompleted:
+            details = result.cancellation_details if result.reason == speechsdk.ResultReason.Canceled else None
+            logger.error(f"Speech synthesis failed: {result.reason} {details.error_details if details else ''}")
+            raise HTTPException(status_code=502, detail="The narration could not be created. Please try again.")
+        return result.audio_data
+
+LOCALES = {"en": "en-US", "hi": "hi-IN", "ta": "ta-IN"}
+
+EMOTION_STYLES = {"happy": "cheerful", "cheerful": "cheerful", "sad": "sad", "excited": "excited", "gentle": "hopeful"}
+
 
 class VoicePresets:
     @staticmethod
@@ -86,51 +94,38 @@ class VoicePresets:
         return presets.get(preset, {}).get(language)
     
     @staticmethod
-    def generate_ssml(text: str, voice_config: dict, emotion: str, speed: float, pitch: float) -> str:
-        voice_name = voice_config.get("voice_name", "en-US-AriaNeural")
-        style = voice_config.get("style", "neutral")
-        
-        ssml = f'''<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en-US">
-            <voice name="{voice_name}">
-                <mstts:express-as style="{style}" styledegree="1.0">
-                    <prosody rate="{speed}" pitch="{pitch}">
-                        {text}
-                    </prosody>
-                </mstts:express-as>
-            </voice>
-        </speak>'''
-        return ssml
-    
+    def generate_ssml(text: str, voice_config: dict, language: str, emotion: str, speed: float, pitch: float) -> str:
+        # Azure ignores styles that a voice does not support
+        style = EMOTION_STYLES.get(emotion, voice_config["style"])
+        return (
+            '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" '
+            f'xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="{LOCALES[language]}">'
+            f'<voice name="{voice_config["voice_name"]}"><mstts:express-as style="{style}">'
+            f'<prosody rate="{(speed - 1) * 100:+.0f}%" pitch="{(pitch - 1) * 100:+.0f}%">{escape(text)}</prosody>'
+            '</mstts:express-as></voice></speak>'
+        )
+
     @staticmethod
     def get_all_presets():
         return [
             {
-                "id": "narrator_calm",
-                "name": "Calm Narrator",
-                "language": "en",
-                "gender": "female",
+                "id": preset_id,
+                "name": name,
+                "language": language,
+                "gender": gender,
                 "age_group": "adult",
-                "description": "A soothing, calm voice perfect for bedtime stories",
-                "voice_name": "en-US-AriaNeural"
-            },
-            {
-                "id": "child_cheerful",
-                "name": "Cheerful Child",
-                "language": "en",
-                "gender": "female",
-                "age_group": "child",
-                "description": "An upbeat, energetic voice for adventure stories",
-                "voice_name": "en-US-JennyNeural"
-            },
-            {
-                "id": "storyteller_dramatic",
-                "name": "Dramatic Storyteller",
-                "language": "en",
-                "gender": "male",
-                "age_group": "adult",
-                "description": "A rich, expressive voice for dramatic tales",
-                "voice_name": "en-US-DavisNeural"
+                "description": description,
+                "voice_name": VoicePresets.get_voice_config(preset_id, language)["voice_name"]
             }
+            for preset_id, language, name, gender, description in [
+                ("narrator_calm", "en", "Calm narrator", "female", "A soothing voice for bedtime stories"),
+                ("child_cheerful", "en", "Cheerful narrator", "female", "An upbeat voice for adventure stories"),
+                ("storyteller_dramatic", "en", "Dramatic storyteller", "male", "An expressive voice for dramatic tales"),
+                ("narrator_calm", "hi", "Swara", "female", "A Hindi storytelling voice"),
+                ("child_cheerful", "hi", "Madhur", "male", "A Hindi storytelling voice"),
+                ("narrator_calm", "ta", "Pallavi", "female", "A Tamil storytelling voice"),
+                ("child_cheerful", "ta", "Valluvar", "male", "A Tamil storytelling voice"),
+            ]
         ]
 
 # Initialize TTS service
@@ -146,7 +141,7 @@ class TTSRequest(BaseModel):
     pitch: float = 1.0
 
 class TTSResponse(BaseModel):
-    audio_url: str
+    audio_url: Optional[str] = None
     audio_data: Optional[str] = None  # Base64 encoded audio
     duration: Optional[float] = None
     metadata: Dict
@@ -172,7 +167,7 @@ async def root():
 @app.get("/health")
 async def health_check():
     """Health check endpoint"""
-    return {"status": "healthy", "service": "tts-service"}
+    return {"status": "healthy", "service": "tts-service", "configured": tts_service.speech_config is not None}
 
 @app.post("/v1/tts/generate", response_model=TTSResponse)
 async def generate_audio(request: TTSRequest):
@@ -194,24 +189,20 @@ async def generate_audio(request: TTSRequest):
         ssml_text = VoicePresets.generate_ssml(
             request.text,
             voice_config,
+            request.language,
             request.emotion,
             request.speed,
             request.pitch
         )
 
         # Generate audio
-        audio_data = await tts_service.generate_speech(
-            ssml_text,
-            voice_config["voice_name"],
-            request.language
-        )
+        audio_data = await asyncio.to_thread(tts_service.generate_speech, ssml_text)
 
         # For now, return base64 encoded audio data
         # In production, save to file storage and return URL
         audio_base64 = base64.b64encode(audio_data).decode('utf-8')
         
         return TTSResponse(
-            audio_url=f"/v1/tts/audio/{str(len(audio_base64))[:8]}",  # Mock URL
             audio_data=audio_base64,
             duration=len(request.text) * 0.1,  # Rough estimate
             metadata={
@@ -223,9 +214,11 @@ async def generate_audio(request: TTSRequest):
             }
         )
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error generating audio: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Audio generation failed: {str(e)}")
+        raise HTTPException(status_code=500, detail="The narration could not be created.")
 
 @app.get("/v1/voices/presets", response_model=List[VoicePreset])
 async def get_voice_presets(language: Optional[str] = None):
