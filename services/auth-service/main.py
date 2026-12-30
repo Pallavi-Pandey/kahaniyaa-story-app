@@ -7,18 +7,16 @@ Accounts, log in, and guest passes for trying the app without an account
 import getpass
 import logging
 import os
-import sqlite3
 import sys
-import time
 import uuid
-from collections import defaultdict
-from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import bcrypt
 import jwt
+import psycopg
 from fastapi import Depends, FastAPI, Header, HTTPException
+from psycopg.rows import dict_row
 from pydantic import BaseModel, EmailStr, Field, field_validator
 
 logging.basicConfig(level=logging.INFO)
@@ -40,27 +38,36 @@ USER_TOKEN_DAYS = 30
 GUEST_TOKEN_DAYS = 365
 
 MAX_FAILED_LOGINS = 10
-FAILED_LOGIN_WINDOW = 15 * 60  # seconds
+FAILED_LOGIN_WINDOW = timedelta(minutes=15)
 
-AUTH_DB_PATH = os.getenv("AUTH_DB_PATH") or "data/auth.db"
-os.makedirs(os.path.dirname(os.path.abspath(AUTH_DB_PATH)), exist_ok=True)
+DATABASE_URL = os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL")
+if not DATABASE_URL:
+    raise SystemExit("Set DATABASE_URL to a Postgres database")
 
 
 def connect():
-    db = sqlite3.connect(AUTH_DB_PATH, timeout=10)
-    db.row_factory = sqlite3.Row
-    return closing(db)
+    """Open a connection that commits when its block ends, and rolls back on an error"""
+    # Prepared statements do not work through the connection poolers of hosted databases
+    return psycopg.connect(DATABASE_URL, prepare_threshold=None, connect_timeout=10, row_factory=dict_row)
 
 
-with connect() as db, db:
+def lock(db, name: str) -> None:
+    """Let one request at a time through until the transaction ends"""
+    db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (name,))
+
+
+with connect() as db:
+    lock(db, "create-auth-tables")
     db.execute("""CREATE TABLE IF NOT EXISTS users (
         id TEXT PRIMARY KEY,
         email TEXT NOT NULL UNIQUE,
         full_name TEXT NOT NULL,
-        hashed_password BLOB NOT NULL,
-        is_active INTEGER NOT NULL DEFAULT 1,
-        created_at TEXT NOT NULL
+        hashed_password BYTEA NOT NULL,
+        is_active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMPTZ NOT NULL
     )""")
+    db.execute("CREATE TABLE IF NOT EXISTS failed_logins (email TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now())")
+    db.execute("CREATE INDEX IF NOT EXISTS failed_logins_email ON failed_logins (email, created_at)")
 
 
 def check_password_length(password: str) -> str:
@@ -113,20 +120,17 @@ def create_token(owner_id: str, guest: bool, days: int, user: Optional[User] = N
     )
 
 
-def find_user(column: str, value: str) -> Optional[sqlite3.Row]:
+def find_user(column: str, value: str) -> Optional[dict]:
     with connect() as db:
-        return db.execute(f"SELECT * FROM users WHERE {column} = ?", (value,)).fetchone()
+        return db.execute(f"SELECT * FROM users WHERE {column} = %s", (value,)).fetchone()
 
 
-def to_user(row: sqlite3.Row) -> User:
+def to_user(row: dict) -> User:
     return User(**{key: row[key] for key in User.model_fields})
 
 
 # Compared against when the email is unknown, so that both cases take equally long
 NO_USER_HASH = hash_password(uuid.uuid4().hex)
-
-failed_logins = defaultdict(list)
-
 
 @app.get("/")
 def root():
@@ -158,12 +162,13 @@ def register(data: UserCreate):
         created_at=datetime.now(timezone.utc)
     )
     try:
-        with connect() as db, db:
+        hashed_password = hash_password(data.password)
+        with connect() as db:
             db.execute(
-                "INSERT INTO users (id, email, full_name, hashed_password, created_at) VALUES (?, ?, ?, ?, ?)",
-                (user.id, user.email, user.full_name, hash_password(data.password), user.created_at.isoformat())
+                "INSERT INTO users (id, email, full_name, hashed_password, created_at) VALUES (%s, %s, %s, %s, %s)",
+                (user.id, user.email, user.full_name, hashed_password, user.created_at)
             )
-    except sqlite3.IntegrityError:
+    except psycopg.errors.UniqueViolation:
         raise HTTPException(status_code=400, detail="This email already has an account. Log in instead.")
     return create_token(user.id, guest=False, days=USER_TOKEN_DAYS, user=user)
 
@@ -172,20 +177,21 @@ def register(data: UserCreate):
 def login(data: UserLogin):
     """Log in with email and password"""
     email = data.email.lower()
-    now = time.time()
-    recent = [t for t in failed_logins.pop(email, []) if now - t < FAILED_LOGIN_WINDOW]
-    if recent:
-        failed_logins[email] = recent
-    if len(recent) >= MAX_FAILED_LOGINS:
+    with connect() as db:
+        db.execute("DELETE FROM failed_logins WHERE created_at < now() - %s", (FAILED_LOGIN_WINDOW,))
+        failures = db.execute("SELECT COUNT(*) AS n FROM failed_logins WHERE email = %s", (email,)).fetchone()["n"]
+    if failures >= MAX_FAILED_LOGINS:
         raise HTTPException(status_code=429, detail="Too many attempts. Wait 15 minutes and try again.")
 
     row = find_user("email", email)
     matches = bcrypt.checkpw(data.password.encode()[:72], row["hashed_password"] if row else NO_USER_HASH)
     if not row or not matches or not row["is_active"]:
-        failed_logins[email].append(now)
+        with connect() as db:
+            db.execute("INSERT INTO failed_logins (email) VALUES (%s)", (email,))
         raise HTTPException(status_code=401, detail="The email or password is wrong.")
 
-    failed_logins.pop(email, None)
+    with connect() as db:
+        db.execute("DELETE FROM failed_logins WHERE email = %s", (email,))
     return create_token(row["id"], guest=False, days=USER_TOKEN_DAYS, user=to_user(row))
 
 
@@ -209,8 +215,8 @@ def get_me(user: User = Depends(current_user)):
 def reset_password(email: str) -> None:
     """Run by the site owner: python main.py reset-password someone@example.com"""
     password = check_password_length(getpass.getpass("New password: "))
-    with connect() as db, db:
-        changed = db.execute("UPDATE users SET hashed_password = ? WHERE email = ?",
+    with connect() as db:
+        changed = db.execute("UPDATE users SET hashed_password = %s WHERE email = %s",
                              (hash_password(password), email.lower())).rowcount
     print("Password changed" if changed else "No account has this email")
 

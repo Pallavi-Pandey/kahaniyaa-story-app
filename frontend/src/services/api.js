@@ -53,10 +53,29 @@ export const ttsAPI = {
   generate: async (request) => (await api.post('/v1/tts/generate', request, SLOW)).data,
 };
 
+// The AI only needs a small picture, and hosts such as Vercel refuse uploads over 4.5 MB
+const shrink = async (file) => {
+  try {
+    const picture = await createImageBitmap(file);
+    const scale = Math.min(1, 1024 / Math.max(picture.width, picture.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(picture.width * scale));
+    canvas.height = Math.max(1, Math.round(picture.height * scale));
+    const context = canvas.getContext('2d');
+    context.fillStyle = 'white'; // Behind transparent pictures
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(picture, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.85));
+    return blob ? new File([blob], 'picture.jpg', { type: 'image/jpeg' }) : file;
+  } catch {
+    return file; // A format this browser cannot open; the server may still manage
+  }
+};
+
 export const visionAPI = {
   upload: async (file) => {
     const form = new FormData();
-    form.append('file', file);
+    form.append('file', await shrink(file));
     return (await api.post('/v1/stories/upload-image', form, SLOW)).data;
   },
 };
