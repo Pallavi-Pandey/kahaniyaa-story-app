@@ -41,12 +41,19 @@ services:
       - STORY_SERVICE_URL=http://story-service:8002
       - TTS_SERVICE_URL=http://tts-service:8003
       - VISION_SERVICE_URL=http://vision-service:8004
+      - DATABASE_URL=postgresql://postgres:postgres@postgres:5432/kahaniyaa
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:?Set it in .env. Create one with openssl rand -hex 32}
     depends_on:
-      - auth-service
-      - story-service
-      - tts-service
-      - vision-service
+      postgres:
+        condition: service_healthy
+      auth-service:
+        condition: service_started
+      story-service:
+        condition: service_started
+      tts-service:
+        condition: service_started
+      vision-service:
+        condition: service_started
     volumes:
       - ./.env:/app/.env
     restart: unless-stopped
@@ -62,7 +69,6 @@ services:
       - DATABASE_URL=postgresql://postgres:postgres@postgres:5432/kahaniyaa
       - REDIS_URL=redis://redis:6379/0
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:?Set it in .env. Create one with openssl rand -hex 32}
-      - AUTH_DB_PATH=/app/data/auth.db
     depends_on:
       postgres:
         condition: service_healthy
@@ -70,7 +76,6 @@ services:
         condition: service_healthy
     volumes:
       - ./.env:/app/.env
-      - auth_data:/app/data
     restart: unless-stopped
 
   story-service:
@@ -87,7 +92,6 @@ services:
       - LLM_BASE_URL=${LLM_BASE_URL:-}
       - LLM_MODEL=${LLM_MODEL:-}
       - TAMIL_MODEL=${TAMIL_MODEL:-}
-      - STORIES_DB_PATH=/app/data/stories.db
       - JWT_SECRET_KEY=${JWT_SECRET_KEY:?Set it in .env. Create one with openssl rand -hex 32}
       - GUEST_STORY_LIMIT=${GUEST_STORY_LIMIT:-}
       - GUEST_DAILY_LIMIT=${GUEST_DAILY_LIMIT:-}
@@ -100,7 +104,6 @@ services:
         condition: service_healthy
     volumes:
       - ./.env:/app/.env
-      - story_data:/app/data
     restart: unless-stopped
 
   tts-service:
@@ -168,6 +171,4 @@ volumes:
   postgres_data:
   tts_audio:
   vision_uploads:
-  story_data:
-  auth_data:
 

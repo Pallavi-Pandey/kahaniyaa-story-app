@@ -200,9 +200,6 @@ async def upload_image(
         file_extension = file.filename.split('.')[-1] if '.' in file.filename else 'jpg'
         filename = f"{image_id}.{file_extension}"
         
-        # In production, save to cloud storage (S3, GCS, etc.)
-        # For now, we'll simulate by storing base64 data
-        image_base64 = base64.b64encode(file_content).decode('utf-8')
         image_url = f"/v1/vision/images/{image_id}"
         
         # Analyze uploaded image
@@ -220,18 +217,14 @@ async def upload_image(
             metadata={
                 "filename": file.filename,
                 "content_type": file.content_type,
-                "analysis": analysis_result,
-                "image_data": image_base64  # In production, store in cloud storage
+                "analysis": analysis_result
             }
         )
         
-        # Store image data
+        # Keep the description only, not the picture
         images_db[image_id] = response
 
-        # Don't send the whole picture back to the browser
-        return response.model_copy(update={
-            "metadata": {k: v for k, v in response.metadata.items() if k != "image_data"}
-        })
+        return response
         
     except HTTPException:
         raise

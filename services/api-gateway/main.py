@@ -3,11 +3,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import httpx
 import jwt
+import psycopg
 import os
 from typing import Dict, Any
 import logging
-import time
-from collections import defaultdict
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -42,7 +41,26 @@ if len(JWT_SECRET_KEY) < 32 or JWT_SECRET_KEY.startswith("your"):
 
 # Reading pictures and recording audio use the shared free plans too
 DAILY_MEDIA_LIMIT = 30
-media_requests = defaultdict(list)
+
+DATABASE_URL = os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL")
+if not DATABASE_URL:
+    raise SystemExit("Set DATABASE_URL to a Postgres database")
+
+
+def connect():
+    """Open a connection that commits when its block ends, and rolls back on an error"""
+    # Prepared statements do not work through the connection poolers of hosted databases
+    return psycopg.connect(DATABASE_URL, prepare_threshold=None, connect_timeout=10)
+
+
+def lock(db, name: str) -> None:
+    """Let one request at a time through until the transaction ends"""
+    db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (name,))
+
+
+with connect() as db:
+    lock(db, "create-media-tables")
+    db.execute("CREATE TABLE IF NOT EXISTS media_usage (owner TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now())")
 
 
 def allow_media(request: Request):
@@ -54,11 +72,12 @@ def allow_media(request: Request):
         raise HTTPException(status_code=401, detail="Please log in again.")
     # Anyone can get a new guest pass, so all guests share one allowance
     key = "guests" if payload.get("guest", True) else payload["sub"]
-    now = time.time()
-    media_requests[key] = [t for t in media_requests[key] if now - t < 86400]
-    if len(media_requests[key]) >= DAILY_MEDIA_LIMIT:
-        raise HTTPException(status_code=403, detail="Today's limit for pictures and recordings has been reached. Try again tomorrow.")
-    media_requests[key].append(now)
+    with connect() as db:
+        lock(db, "media-usage")
+        db.execute("DELETE FROM media_usage WHERE created_at < now() - interval '1 day'")
+        if db.execute("SELECT COUNT(*) FROM media_usage WHERE owner = %s", (key,)).fetchone()[0] >= DAILY_MEDIA_LIMIT:
+            raise HTTPException(status_code=403, detail="Today's limit for pictures and recordings has been reached. Try again tomorrow.")
+        db.execute("INSERT INTO media_usage (owner) VALUES (%s)", (key,))
 
 
 # HTTP client for service communication

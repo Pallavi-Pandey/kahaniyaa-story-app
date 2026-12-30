@@ -5,19 +5,19 @@ Handles story generation from scenarios, images, and characters
 """
 
 import jwt
+import psycopg
 from fastapi import FastAPI, HTTPException, Depends, Header
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, ValidationError
 from typing import Dict, List, Optional, Any
 import os
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 # Import required libraries
 import openai
-import sqlite3
 import unicodedata
 import uuid
-from contextlib import closing
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -204,23 +204,34 @@ class Story(BaseModel):
     created_at: datetime
     metadata: Dict[str, Any]
 
-# Stories are kept in a SQLite file so they survive restarts
-STORIES_DB_PATH = os.getenv("STORIES_DB_PATH") or "data/stories.db"
-os.makedirs(os.path.dirname(os.path.abspath(STORIES_DB_PATH)), exist_ok=True)
+DATABASE_URL = os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL")
+if not DATABASE_URL:
+    raise SystemExit("Set DATABASE_URL to a Postgres database")
 
 
 def connect():
-    return closing(sqlite3.connect(STORIES_DB_PATH, timeout=10))
+    """Open a connection that commits when its block ends, and rolls back on an error"""
+    # Prepared statements do not work through the connection poolers of hosted databases
+    return psycopg.connect(DATABASE_URL, prepare_threshold=None, connect_timeout=10)
 
 
-with connect() as db, db:
-    db.execute("CREATE TABLE IF NOT EXISTS stories (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, data TEXT NOT NULL)")
-    if "owner" not in [column[1] for column in db.execute("PRAGMA table_info(stories)")]:
-        # Stories from before accounts existed have no owner until the first account claims them
-        db.execute("ALTER TABLE stories ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
+def lock(db, name: str) -> None:
+    """Let one request at a time through until the transaction ends"""
+    db.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (name,))
+
+
+with connect() as db:
+    lock(db, "create-story-tables")
+    # Stories from before accounts existed have an empty owner until the first account claims them
+    db.execute("""CREATE TABLE IF NOT EXISTS stories (
+        id TEXT PRIMARY KEY, owner TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL, data TEXT NOT NULL
+    )""")
     db.execute("CREATE INDEX IF NOT EXISTS stories_owner ON stories (owner, created_at)")
     # Kept apart from the stories, so that deleting a story does not give back a trial
-    db.execute("CREATE TABLE IF NOT EXISTS usage (owner TEXT NOT NULL, guest INTEGER NOT NULL, created_at TEXT NOT NULL)")
+    db.execute("""CREATE TABLE IF NOT EXISTS usage (
+        id BIGSERIAL PRIMARY KEY, owner TEXT NOT NULL, guest BOOLEAN NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )""")
+    db.execute("CREATE INDEX IF NOT EXISTS usage_owner ON usage (owner, created_at)")
 
 
 class Owner(BaseModel):
@@ -240,60 +251,55 @@ def current_owner(authorization: str = Header("")) -> Owner:
     return read_token(authorization.removeprefix("Bearer "))
 
 
-def day_ago() -> str:
-    return (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
-
-
 def count_usage(db, owner: Owner) -> int:
-    since = "" if owner.guest else day_ago()
-    return db.execute("SELECT COUNT(*) FROM usage WHERE owner = ? AND created_at > ?", (owner.id, since)).fetchone()[0]
+    period = "" if owner.guest else " AND created_at > now() - interval '1 day'"
+    return db.execute(f"SELECT COUNT(*) FROM usage WHERE owner = %s{period}", (owner.id,)).fetchone()[0]
 
 
 def reserve_usage(owner: Owner) -> int:
     """Count a story before writing it, so that parallel requests cannot pass the limit"""
-    with connect() as db, db:
-        db.execute("BEGIN IMMEDIATE")
+    with connect() as db:
+        lock(db, "reserve-usage")
         used = count_usage(db, owner)
         if owner.guest:
             if used >= GUEST_STORY_LIMIT:
                 raise HTTPException(status_code=403, detail="You've used your free trial. Sign up to create more stories.")
-            today = db.execute("SELECT COUNT(*) FROM usage WHERE guest = 1 AND created_at > ?", (day_ago(),)).fetchone()[0]
+            today = db.execute("SELECT COUNT(*) FROM usage WHERE guest AND created_at > now() - interval '1 day'").fetchone()[0]
             if today >= GUEST_DAILY_LIMIT:
                 raise HTTPException(status_code=403, detail="Today's free trials are used up. Sign up, or come back tomorrow.")
         elif used >= USER_DAILY_LIMIT:
             raise HTTPException(status_code=403, detail=f"You've made {USER_DAILY_LIMIT} stories in the last day. Come back tomorrow for more.")
-        return db.execute("INSERT INTO usage VALUES (?, ?, ?)",
-                          (owner.id, owner.guest, datetime.now(timezone.utc).isoformat())).lastrowid
+        return db.execute("INSERT INTO usage (owner, guest) VALUES (%s, %s) RETURNING id", (owner.id, owner.guest)).fetchone()[0]
 
 
-def refund_usage(row_id: int) -> None:
-    with connect() as db, db:
-        db.execute("DELETE FROM usage WHERE rowid = ?", (row_id,))
+def refund_usage(usage_id: int) -> None:
+    with connect() as db:
+        db.execute("DELETE FROM usage WHERE id = %s", (usage_id,))
 
 
 def save_story(story: Story, owner: Owner) -> None:
-    with connect() as db, db:
-        db.execute("INSERT INTO stories (id, created_at, data, owner) VALUES (?, ?, ?, ?)",
-                   (story.id, story.created_at.isoformat(), story.model_dump_json(), owner.id))
+    with connect() as db:
+        db.execute("INSERT INTO stories (id, created_at, data, owner) VALUES (%s, %s, %s, %s)",
+                   (story.id, story.created_at, story.model_dump_json(), owner.id))
 
 
 def load_story(story_id: str, owner: Owner) -> Optional[Story]:
     with connect() as db:
-        row = db.execute("SELECT data FROM stories WHERE id = ? AND owner = ?", (story_id, owner.id)).fetchone()
+        row = db.execute("SELECT data FROM stories WHERE id = %s AND owner = %s", (story_id, owner.id)).fetchone()
     return Story.model_validate_json(row[0]) if row else None
 
 
 def load_stories(owner: Owner, skip: int, limit: int) -> List[Story]:
     """Newest first"""
     with connect() as db:
-        rows = db.execute("SELECT data FROM stories WHERE owner = ? ORDER BY created_at DESC LIMIT ? OFFSET ?",
+        rows = db.execute("SELECT data FROM stories WHERE owner = %s ORDER BY created_at DESC LIMIT %s OFFSET %s",
                           (owner.id, limit, skip)).fetchall()
     return [Story.model_validate_json(row[0]) for row in rows]
 
 
 def remove_story(story_id: str, owner: Owner) -> bool:
-    with connect() as db, db:
-        return db.execute("DELETE FROM stories WHERE id = ? AND owner = ?", (story_id, owner.id)).rowcount > 0
+    with connect() as db:
+        return db.execute("DELETE FROM stories WHERE id = %s AND owner = %s", (story_id, owner.id)).rowcount > 0
 
 @app.get("/")
 async def root():
@@ -312,7 +318,7 @@ async def health_check():
 @app.post("/v1/stories/", response_model=Story)
 async def create_story(request: StoryRequest, owner: Owner = Depends(current_owner)):
     """Generate a new story, counting it towards the owner's limit only if it succeeds"""
-    usage_id = reserve_usage(owner)
+    usage_id = await run_in_threadpool(reserve_usage, owner)
     try:
         return await write_story(request, owner)
     except BaseException:  # Includes the request being cancelled
@@ -397,7 +403,7 @@ async def write_story(request: StoryRequest, owner: Owner) -> Story:
         )
 
         # Store story
-        save_story(story, owner)
+        await run_in_threadpool(save_story, story, owner)
 
         return story
 
@@ -410,7 +416,7 @@ async def write_story(request: StoryRequest, owner: Owner) -> Story:
         raise HTTPException(status_code=500, detail="Something went wrong while creating the story.")
 
 @app.get("/v1/stories/{story_id}", response_model=Story)
-async def get_story(story_id: str, owner: Owner = Depends(current_owner)):
+def get_story(story_id: str, owner: Owner = Depends(current_owner)):
     """Retrieve a specific story"""
     story = load_story(story_id, owner)
     if not story:
@@ -418,12 +424,12 @@ async def get_story(story_id: str, owner: Owner = Depends(current_owner)):
     return story
 
 @app.get("/v1/stories/", response_model=List[Story])
-async def list_stories(skip: int = 0, limit: int = 10, owner: Owner = Depends(current_owner)):
+def list_stories(skip: int = 0, limit: int = 10, owner: Owner = Depends(current_owner)):
     """List all stories with pagination"""
     return load_stories(owner, skip, limit)
 
 @app.delete("/v1/stories/{story_id}")
-async def delete_story(story_id: str, owner: Owner = Depends(current_owner)):
+def delete_story(story_id: str, owner: Owner = Depends(current_owner)):
     """Delete a specific story"""
     if not remove_story(story_id, owner):
         raise HTTPException(status_code=404, detail="Story not found")
@@ -487,19 +493,19 @@ async def get_sample_characters():
 
 # Frontend-expected endpoints
 @app.get("/v1/story/stories", response_model=List[Story])
-async def get_stories_frontend(skip: int = 0, limit: int = 10, owner: Owner = Depends(current_owner)):
+def get_stories_frontend(skip: int = 0, limit: int = 10, owner: Owner = Depends(current_owner)):
     """List all stories - frontend endpoint"""
     return load_stories(owner, skip, limit)
 
 @app.get("/v1/story/stories/{story_id}", response_model=Story)
-async def get_story_frontend(story_id: str, owner: Owner = Depends(current_owner)):
+def get_story_frontend(story_id: str, owner: Owner = Depends(current_owner)):
     """Retrieve a story - frontend endpoint"""
-    return await get_story(story_id, owner)
+    return get_story(story_id, owner)
 
 @app.delete("/v1/story/stories/{story_id}")
-async def delete_story_frontend(story_id: str, owner: Owner = Depends(current_owner)):
+def delete_story_frontend(story_id: str, owner: Owner = Depends(current_owner)):
     """Delete a story - frontend endpoint"""
-    return await delete_story(story_id, owner)
+    return delete_story(story_id, owner)
 
 @app.post("/v1/story/create", response_model=Story)
 async def create_story_frontend(request: StoryRequest, owner: Owner = Depends(current_owner)):
@@ -507,7 +513,7 @@ async def create_story_frontend(request: StoryRequest, owner: Owner = Depends(cu
     return await create_story(request, owner)
 
 @app.get("/v1/story/usage")
-async def get_usage(authorization: str = Header("")):
+def get_usage(authorization: str = Header("")):
     """How many stories the visitor or account can still create"""
     owner = read_token(authorization.removeprefix("Bearer ")) if authorization else Owner(id="", guest=True)
     limit = GUEST_STORY_LIMIT if owner.guest else USER_DAILY_LIMIT
@@ -519,7 +525,7 @@ class ClaimRequest(BaseModel):
     guest_token: Optional[str] = None
 
 @app.post("/v1/story/claim")
-async def claim_stories(request: ClaimRequest, owner: Owner = Depends(current_owner)):
+def claim_stories(request: ClaimRequest, owner: Owner = Depends(current_owner)):
     """Move the visitor's trial stories into the account they just logged in to"""
     if owner.guest:
         raise HTTPException(status_code=403, detail="Log in first.")
@@ -528,8 +534,8 @@ async def claim_stories(request: ClaimRequest, owner: Owner = Depends(current_ow
         visitor = read_token(request.guest_token)
         if visitor.guest:
             sources.append(visitor.id)
-    with connect() as db, db:
-        moved = sum(db.execute("UPDATE stories SET owner = ? WHERE owner = ?", (owner.id, source)).rowcount
+    with connect() as db:
+        moved = sum(db.execute("UPDATE stories SET owner = %s WHERE owner = %s", (owner.id, source)).rowcount
                     for source in sources)
     return {"moved": moved}
 
