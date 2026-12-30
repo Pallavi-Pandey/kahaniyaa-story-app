@@ -66,6 +66,7 @@ kahaniyaa/
    ```bash
    cp .env.example .env
    # Set LLM_API_KEY: create a free key at https://console.groq.com/keys
+   # Set JWT_SECRET_KEY: run openssl rand -hex 32
    ```
 
 3. **Run All Microservices**
@@ -78,8 +79,16 @@ kahaniyaa/
    python services/test-microservices.py
    ```
 
+
+   Visitors can create 3 stories without an account. After that they sign up, and their stories move into the account.
+   Change the limits in `.env`. To set a new password for someone who forgot theirs:
+   ```bash
+   docker compose -f docker-compose.microservices.yml exec auth-service python main.py reset-password someone@example.com
+   ```
+
 5. **Access Services**
    - App: http://localhost:3000
+   - The services below are only reachable from the same computer. Online, put HTTPS in front of the app.
    - API Gateway: http://localhost:8000
    - Auth Service: http://localhost:8001
    - Story Service: http://localhost:8002

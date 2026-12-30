@@ -1,14 +1,48 @@
 import axios from 'axios';
+import { getSession, setSession } from '../lib/session';
 
 const api = axios.create({
   baseURL: window.ENV?.API_BASE_URL || import.meta.env.VITE_API_URL || '/api',
   timeout: 20000,
 });
 
+api.interceptors.request.use((config) => {
+  const token = getSession()?.token;
+  if (token && !config.headers.Authorization) config.headers.Authorization = `Bearer ${token}`;
+  return config;
+});
+
+api.interceptors.response.use(undefined, (error) => {
+  // The pass has expired. A wrong password is also a 401, but must not end the session.
+  if (error.response?.status === 401 && !error.config.url.startsWith('/v1/auth/')) setSession(null);
+  return Promise.reject(error);
+});
+
 // Writing a story, reading a picture or recording audio can take a while
 const SLOW = { timeout: 125000 };
 
+// Log in or sign up, then bring along the stories from the free trial
+const enter = async (path, details) => {
+  const guestToken = getSession()?.token;
+  const { access_token: token, user } = (await api.post(path, details)).data;
+  await api.post('/v1/story/claim', { guest_token: guestToken }, { headers: { Authorization: `Bearer ${token}` } })
+    .catch(() => api.post('/v1/story/claim', {}, { headers: { Authorization: `Bearer ${token}` } }))
+    .catch(() => {}); // Being logged in matters more than moving the trial stories
+  setSession({ token, user });
+};
+
+export const authAPI = {
+  login: (details) => enter('/v1/auth/login', details),
+  register: (details) => enter('/v1/auth/register', details),
+  ensureSession: async () => {
+    if (getSession()) return;
+    const { access_token: token } = (await api.post('/v1/auth/guest')).data;
+    setSession({ token });
+  },
+};
+
 export const storyAPI = {
+  usage: async () => (await api.get('/v1/story/usage')).data,
   list: async () => (await api.get('/v1/story/stories', { params: { limit: 200 } })).data,
   create: async (story) => (await api.post('/v1/story/create', story, SLOW)).data,
   remove: (id) => api.delete(`/v1/story/stories/${encodeURIComponent(id)}`),

@@ -2,9 +2,12 @@ from fastapi import FastAPI, HTTPException, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 import httpx
+import jwt
 import os
 from typing import Dict, Any
 import logging
+import time
+from collections import defaultdict
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -32,6 +35,31 @@ SERVICES = {
     "tts": os.getenv("TTS_SERVICE_URL", "http://localhost:8003"),
     "vision": os.getenv("VISION_SERVICE_URL", "http://localhost:8004"),
 }
+
+JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY", "")
+if len(JWT_SECRET_KEY) < 32 or JWT_SECRET_KEY.startswith("your"):
+    raise SystemExit("Set JWT_SECRET_KEY in .env to a random value: openssl rand -hex 32")
+
+# Reading pictures and recording audio use the shared free plans too
+DAILY_MEDIA_LIMIT = 30
+media_requests = defaultdict(list)
+
+
+def allow_media(request: Request):
+    """Let guests and accounts through, up to a number of requests per day"""
+    try:
+        token = request.headers.get("authorization", "").removeprefix("Bearer ")
+        payload = jwt.decode(token, JWT_SECRET_KEY, algorithms=["HS256"])
+    except jwt.InvalidTokenError:
+        raise HTTPException(status_code=401, detail="Please log in again.")
+    # Anyone can get a new guest pass, so all guests share one allowance
+    key = "guests" if payload.get("guest", True) else payload["sub"]
+    now = time.time()
+    media_requests[key] = [t for t in media_requests[key] if now - t < 86400]
+    if len(media_requests[key]) >= DAILY_MEDIA_LIMIT:
+        raise HTTPException(status_code=403, detail="Today's limit for pictures and recordings has been reached. Try again tomorrow.")
+    media_requests[key].append(now)
+
 
 # HTTP client for service communication
 client = httpx.AsyncClient(timeout=120.0)
@@ -78,6 +106,11 @@ async def register(request: Request):
     """Proxy to auth service for user registration"""
     return await proxy_request("auth", "/v1/auth/register", request)
 
+@app.post("/v1/auth/guest")
+async def guest(request: Request):
+    """Proxy to auth service for a guest pass"""
+    return await proxy_request("auth", "/v1/auth/guest", request)
+
 @app.post("/v1/auth/login")
 async def login(request: Request):
     """Proxy to auth service for user login"""
@@ -120,6 +153,16 @@ async def delete_story_frontend(story_id: str, request: Request):
     """Proxy to story service for story deletion"""
     return await proxy_request("story", f"/v1/story/stories/{story_id}", request)
 
+@app.get("/v1/story/usage")
+async def get_usage(request: Request):
+    """Proxy to story service for the remaining number of stories"""
+    return await proxy_request("story", "/v1/story/usage", request)
+
+@app.post("/v1/story/claim")
+async def claim_stories(request: Request):
+    """Proxy to story service for moving trial stories into an account"""
+    return await proxy_request("story", "/v1/story/claim", request)
+
 @app.get("/v1/story/languages")
 async def get_story_languages(request: Request):
     """Proxy to story service for supported languages"""
@@ -146,7 +189,7 @@ async def create_story_frontend(request: Request):
     return await proxy_request("story", "/v1/story/create", request)
 
 # TTS Service Routes
-@app.post("/v1/tts/generate")
+@app.post("/v1/tts/generate", dependencies=[Depends(allow_media)])
 async def generate_audio(request: Request):
     """Proxy to TTS service for audio generation"""
     return await proxy_request("tts", "/v1/tts/generate", request)
@@ -157,12 +200,12 @@ async def get_voice_presets(request: Request):
     return await proxy_request("tts", "/v1/voices/presets", request)
 
 # Vision Service Routes
-@app.post("/v1/vision/analyze")
+@app.post("/v1/vision/analyze", dependencies=[Depends(allow_media)])
 async def analyze_image(request: Request):
     """Proxy to vision service for image analysis"""
     return await proxy_request("vision", "/v1/vision/analyze", request)
 
-@app.post("/v1/stories/upload-image")
+@app.post("/v1/stories/upload-image", dependencies=[Depends(allow_media)])
 async def upload_image(request: Request):
     """Proxy to vision service for image upload"""
     return await proxy_request("vision", "/v1/stories/upload-image", request)

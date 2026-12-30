@@ -37,8 +37,8 @@ DATABASE_URL=postgresql://postgres:postgres@postgres:5432/kahaniyaa
 # Redis
 REDIS_URL=redis://redis:6379/0
 
-# JWT Secret (generate a strong secret)
-JWT_SECRET=your_jwt_secret_key
+# Signs log ins. Create one with: openssl rand -hex 32
+JWT_SECRET_KEY=
 ```
 
 ### 2. Production Deployment (Recommended)

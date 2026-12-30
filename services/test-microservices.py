@@ -92,8 +92,10 @@ async def test_story_service(client: httpx.AsyncClient) -> bool:
             "target_audience": "kids"
         }
         
-        response = await client.post(f"{base_url}/v1/stories/", json=story_data)
-        if response.status_code in [200, 500]:  # 500 expected without API keys
+        guest = await client.post(f"{SERVICES['Auth Service']}/v1/auth/guest")
+        headers = {"Authorization": f"Bearer {guest.json()['access_token']}"}
+        response = await client.post(f"{base_url}/v1/stories/", json=story_data, headers=headers, timeout=120.0)
+        if response.status_code in [200, 503]:  # 503 expected without API keys
             print("✅ Story Service - Story creation endpoint accessible")
             return True
         else:
