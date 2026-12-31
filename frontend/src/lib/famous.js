@@ -1,4 +1,5 @@
 // Old folk tales, retold in our own words. The pictures are in components/TalePicture.jsx.
+// Stories with audio were recorded with emotions; record them again if their text changes.
 export const FAMOUS = [
   {
     id: 'famous-monkey',
@@ -90,6 +91,7 @@ The crocodile swam away in shame. And the monkey never again climbed on the back
     picture: 'crow',
     origin: "Aesop's fable",
     title: 'The Thirsty Crow',
+    audio: '/audio/famous-crow.m4a',
     language: 'en',
     tone: 'educational',
     content: `It was the hottest day of the summer. The ponds had dried up, and the leaves hung still on the trees.
