@@ -4,6 +4,7 @@ export const EXAMPLES = [
     id: 'example-en',
     view: '780 334 360 200', // Its part of the picture in Scene.jsx
     title: 'The Boat Who Was Afraid of Waves',
+    audio: '/audio/example-en.m4a', // Recorded with emotions; record it again if the text changes
     language: 'en',
     tone: 'adventurous',
     content: `Pip was the smallest boat in the harbour. Every morning the big boats sailed out to sea, and every morning Pip stayed tied to the wall.

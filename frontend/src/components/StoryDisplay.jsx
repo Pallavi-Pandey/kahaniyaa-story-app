@@ -6,7 +6,7 @@ import { capitalize, languageOf, paragraphsOf, readSaved, readingMinutes, save }
 
 const SIZES = ['text-lg', 'text-xl', 'text-2xl', 'text-3xl'];
 
-// Without onDelete, this is one of the built-in examples
+// Without onDelete, this is one of the built-in stories
 const StoryDisplay = ({ story, onDelete }) => {
   const [size, setSize] = useState(() => {
     const saved = readSaved('kahaniyaa.textSize', 1);
@@ -53,10 +53,14 @@ const StoryDisplay = ({ story, onDelete }) => {
 
       <h1 lang={story.language} className="mb-3 text-3xl font-bold leading-snug sm:text-4xl">{story.title}</h1>
       <p className="mb-6 text-gray-600">
-        {!onDelete && 'Example · '}{languageOf(story.language).name} · {capitalize(story.tone)} · {readingMinutes(story)} min read
+        {!onDelete && <><span lang={story.language}>{story.origin || 'Example'}</span> · </>}{languageOf(story.language).name} · {capitalize(story.tone)} · {readingMinutes(story)} min read
       </p>
 
-      <Narration story={story} />
+      {story.audio ? (
+        <audio controls preload="none" src={story.audio} className="mb-6 w-full" aria-label={`Listen to ${story.title}`} />
+      ) : (
+        <Narration story={story} />
+      )}
 
       <div className="mb-6 flex flex-wrap items-center gap-2">
         <button className="btn-outline h-11 w-11" aria-label="Smaller text" disabled={size === 0} onClick={() => changeSize(size - 1)}>

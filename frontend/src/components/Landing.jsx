@@ -1,7 +1,9 @@
 import { Image, PenLine, Users } from 'lucide-react';
 import Scene from './Scene';
 import StoryCard from './StoryCard';
+import TalePicture from './TalePicture';
 import { EXAMPLES } from '../lib/examples';
+import { FAMOUS } from '../lib/famous';
 
 const WAYS = [
   { icon: PenLine, title: 'An idea', text: 'One sentence is enough, like “A shy elephant enters a singing contest”.' },
@@ -41,6 +43,14 @@ const Landing = ({ signedIn, usage }) => {
         <ul className="grid gap-5 md:grid-cols-3">
           {EXAMPLES.map((story) => (
             <li key={story.id}><StoryCard story={story} heading="h3" picture={<Scene viewBox={story.view} className="h-44 w-full" />} /></li>
+          ))}
+        </ul>
+
+        <h2 id="famous" className="mb-2 mt-14 font-display text-2xl font-bold sm:text-3xl">Famous stories, retold</h2>
+        <p className="mb-6 text-gray-600">Old favourites from the Panchatantra, Akbar and Birbal, Tenali Raman and more.</p>
+        <ul aria-labelledby="famous" className="grid gap-5 md:grid-cols-3">
+          {FAMOUS.map((story) => (
+            <li key={story.id}><StoryCard story={story} heading="h3" picture={<TalePicture name={story.picture} className="h-44 w-full" />} /></li>
           ))}
         </ul>
       </section>
