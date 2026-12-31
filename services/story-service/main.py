@@ -4,6 +4,8 @@ Kahaniyaa Story Service
 Handles story generation from scenarios, images, and characters
 """
 
+import asyncio
+
 import jwt
 import psycopg
 from fastapi import FastAPI, HTTPException, Depends, Header
@@ -102,6 +104,18 @@ class LLMService:
                 logger.warning(f"{TAMIL_MODEL} failed ({e.detail}); using {LLM_MODEL}")
         return await self.generate_story(system_prompt, user_prompt, max_tokens)
 
+    async def correct_hindi(self, draft: str, max_tokens: int) -> str:
+        """Fix grammar mistakes and bookish words. Keeps the draft if that fails, for example at the free limit."""
+        try:
+            corrected = await asyncio.wait_for(
+                self.generate_story(PromptTemplates.HINDI_CORRECTION, draft, max_tokens), timeout=30
+            )
+        except (HTTPException, asyncio.TimeoutError) as e:
+            logger.warning(f"The Hindi story was not corrected: {e!r}")
+            return draft
+        # A much shorter reply was cut off, or is not the story
+        return corrected if len(corrected) > len(draft) * 0.7 else draft
+
 
 def remove_foreign_letters(text: str, language: str) -> str:
     """Models sometimes slip a word from another script, such as Chinese, into a story"""
@@ -133,6 +147,31 @@ class PromptTemplates:
         "the characters. Reply with only the translation."
     )
 
+    # Without this, the models write the formal Hindi of textbooks, which children do not understand
+    SPOKEN_HINDI = (
+        "Write the everyday Hindi that a mother in Delhi speaks to a small child at bedtime, never the formal, "
+        "Sanskrit-heavy Hindi of books. Use the common word, even when it comes from Urdu or English: "
+        "दोस्त not मित्र, खुश not प्रसन्न, कोशिश not प्रयास, मदद not सहायता, सफ़र or घूमना not यात्रा, ढूँढना not तलाश or खोज, "
+        "समुंदर not सागर, जानवर not प्राणी or जीव, सुंदर or प्यारा not मनोहर, अचानक not सहसा, शुरू not आरंभ, "
+        "रोशनी not प्रकाश, आसमान not आकाश, लेकिन not किंतु, स्कूल not विद्यालय. "
+        "If a five-year-old would ask what a word means, choose another word. "
+        "Tell a real story with a problem, a funny or worrying moment and an ending that makes sense. Let the "
+        "characters talk like real people. Join the sentences with words like फिर, तभी, तो, पर and क्योंकि, so that it "
+        "flows and does not sound like a list. Match this way of speaking, but not its plot:\n"
+        "मुन्नी को रात में बहुत भूख लगी। वह चुपके से रसोई में गई और डिब्बा खोला, पर उसमें एक भी लड्डू नहीं था! "
+        "तभी पीछे से आवाज़ आई, \"लड्डू ढूँढ रही हो?\" मुन्नी डर गई। उसने मुड़कर देखा तो दादी खड़ी थीं, और उनके मुँह पर "
+        "लड्डू का चूरा लगा था। \"दादी! सारे लड्डू आपने खा लिए?\" दादी हँस पड़ीं। \"सारे नहीं, एक तुम्हारे लिए बचाया है।\"\n"
+    )
+
+    HINDI_CORRECTION = (
+        "You are a careful Hindi editor of books for small children. Correct the story below and reply with only the "
+        "corrected story, title first. Fix every grammar mistake: the gender of nouns with their verbs and adjectives "
+        "(नाव, चिड़िया and मछली are feminine), ने with past-tense verbs (उसने माइक खरीदा, but वह हँसा), and singular and "
+        "plural. Replace every formal or bookish word with the one people use at home. Rewrite sentences that no Hindi "
+        "speaker would say, that make no sense or that sound translated from English. Keep the plot, the names, the "
+        "length and the paragraphs. " + FORMAT
+    )
+
     TAMIL_RETELLING = (
         "You are a Tamil children's author. Retell the story below in Tamil, the way a grandmother in Tamil Nadu "
         "would tell it: short, simple, grammatically correct sentences with everyday words. Do not translate word "
@@ -145,6 +184,7 @@ class PromptTemplates:
             f"You are a creative storyteller. Write a {tone} story for this audience: {audience}. "
             f"Write entirely in {LANGUAGE_NAMES.get(language, language)}, about {length} words long. "
             "Use simple, natural wording that a native speaker would use when telling a story aloud. "
+            + (PromptTemplates.SPOKEN_HINDI if language == "hi" else "") +
             "Stay close to the idea you are given. Keep the content suitable for the audience. "
             + PromptTemplates.FORMAT
         )
@@ -381,6 +421,8 @@ async def write_story(request: StoryRequest, owner: Owner) -> Story:
             story_content = await llm_service.generate_story(
                 prompts["system"], prompts["user"], 1000 + request.length * 6
             )
+            if request.language == "hi":
+                story_content = await llm_service.correct_hindi(story_content, 1000 + request.length * 6)
         story_content = remove_foreign_letters(story_content, request.language)
 
         title, story_content = split_title(story_content)
