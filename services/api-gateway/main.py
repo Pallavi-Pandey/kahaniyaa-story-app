@@ -39,7 +39,7 @@ JWT_SECRET_KEY = os.getenv("JWT_SECRET_KEY", "")
 if len(JWT_SECRET_KEY) < 32 or JWT_SECRET_KEY.startswith("your"):
     raise SystemExit("Set JWT_SECRET_KEY in .env to a random value: openssl rand -hex 32")
 
-# Reading pictures and recording audio use the shared free plans too
+# Reading pictures and recording audio use the shared free plans too. Each has its own allowance.
 DAILY_MEDIA_LIMIT = 30
 
 DATABASE_URL = os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL")
@@ -63,7 +63,7 @@ with connect() as db:
     db.execute("CREATE TABLE IF NOT EXISTS media_usage (owner TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now())")
 
 
-def allow_media(request: Request):
+def allow_media(request: Request, kind: str = ""):
     """Let guests and accounts through, up to a number of requests per day"""
     try:
         token = request.headers.get("authorization", "").removeprefix("Bearer ")
@@ -72,12 +72,17 @@ def allow_media(request: Request):
         raise HTTPException(status_code=401, detail="Please log in again.")
     # Anyone can get a new guest pass, so all guests share one allowance
     key = "guests" if payload.get("guest", True) else payload["sub"]
+    key = kind + key
     with connect() as db:
         lock(db, "media-usage")
         db.execute("DELETE FROM media_usage WHERE created_at < now() - interval '1 day'")
         if db.execute("SELECT COUNT(*) FROM media_usage WHERE owner = %s", (key,)).fetchone()[0] >= DAILY_MEDIA_LIMIT:
             raise HTTPException(status_code=403, detail="Today's limit for pictures and recordings has been reached. Try again tomorrow.")
         db.execute("INSERT INTO media_usage (owner) VALUES (%s)", (key,))
+
+
+def allow_recording(request: Request):
+    allow_media(request, "audio:")
 
 
 # HTTP client for service communication
@@ -208,7 +213,7 @@ async def create_story_frontend(request: Request):
     return await proxy_request("story", "/v1/story/create", request)
 
 # TTS Service Routes
-@app.post("/v1/tts/generate", dependencies=[Depends(allow_media)])
+@app.post("/v1/tts/generate", dependencies=[Depends(allow_recording)])
 async def generate_audio(request: Request):
     """Proxy to TTS service for audio generation"""
     return await proxy_request("tts", "/v1/tts/generate", request)

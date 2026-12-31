@@ -5,24 +5,15 @@ Handles text-to-speech conversion with multilingual support
 """
 
 import asyncio
+import base64
+import logging
+import os
+from typing import Dict, List, Optional
 from xml.sax.saxutils import escape
 
+import httpx
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
-from typing import Dict, List, Optional
-import os
-import sys
-import logging
-from datetime import datetime
-import base64
-
-# Add shared directory to path for imports
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-# Import Azure Speech SDK
-import azure.cognitiveservices.speech as speechsdk
-import io
-import tempfile
+from pydantic import BaseModel, Field
 
 # Configure logging
 logging.basicConfig(level=logging.INFO)
@@ -42,33 +33,85 @@ def configured(name: str, default: str = "") -> str:
 
 
 speech_key = configured('AZURE_SPEECH_KEY')
-speech_region = configured('AZURE_SPEECH_REGION')
+# The portal shows "East US", but the address needs "eastus"
+speech_region = configured('AZURE_SPEECH_REGION').replace(" ", "").lower()
+
+MAX_CHARACTERS = 15000  # Far above the longest story; protects the monthly allowance
+# Azure silently cuts recordings off after 10 minutes, so long stories are recorded in pieces
+PIECE_CHARACTERS = 3000
+# Vercel refuses answers over 4.5 MB, so long stories get a smaller format
+LONG_STORY_CHARACTERS = 4500
+FORMAT = "audio-24khz-48kbitrate-mono-mp3"
+SMALL_FORMAT = "audio-16khz-32kbitrate-mono-mp3"
+
 
 class TTSService:
     def __init__(self):
-        if speech_key and speech_region:
-            self.speech_config = speechsdk.SpeechConfig(subscription=speech_key, region=speech_region)
-        else:
-            self.speech_config = None
+        self.configured = bool(speech_key and speech_region)
+        if not self.configured:
             logger.warning("Azure Speech credentials not configured")
-    
-    def generate_speech(self, ssml: str) -> bytes:
-        """Turn SSML into WAV bytes. Blocking: call it from a worker thread."""
-        if not self.speech_config:
+
+    async def generate_speech(self, pieces: List[str], output_format: str) -> bytes:
+        """Turn pieces of SSML into one MP3"""
+        if not self.configured:
             # The frontend reads the story with the browser's own voice instead
             raise HTTPException(status_code=503, detail="Azure narration is not configured")
+        async with httpx.AsyncClient(timeout=100) as client:
+            recordings = await asyncio.gather(*(self.record(client, ssml, output_format) for ssml in pieces))
+        return b"".join(recordings)  # MP3s with the same format can simply be joined
 
-        synthesizer = speechsdk.SpeechSynthesizer(speech_config=self.speech_config, audio_config=None)
-        result = synthesizer.speak_ssml_async(ssml).get()
-        if result.reason != speechsdk.ResultReason.SynthesizingAudioCompleted:
-            details = result.cancellation_details if result.reason == speechsdk.ResultReason.Canceled else None
-            logger.error(f"Speech synthesis failed: {result.reason} {details.error_details if details else ''}")
+    async def record(self, client: httpx.AsyncClient, ssml: str, output_format: str) -> bytes:
+        try:
+            response = await client.post(
+                f"https://{speech_region}.tts.speech.microsoft.com/cognitiveservices/v1",
+                content=ssml.encode("utf-8"),
+                headers={
+                    "Ocp-Apim-Subscription-Key": speech_key,
+                    "Content-Type": "application/ssml+xml",
+                    "X-Microsoft-OutputFormat": output_format,
+                    "User-Agent": "story-narration",
+                },
+            )
+        except httpx.HTTPError as e:
+            logger.error(f"Azure Speech could not be reached: {e!r}")
             raise HTTPException(status_code=502, detail="The narration could not be created. Please try again.")
-        return result.audio_data
+        if response.status_code != 200 or not response.content:
+            logger.error(f"Speech synthesis failed: {response.status_code} {response.text[:300]}")
+            raise HTTPException(status_code=502, detail="The narration could not be created. Please try again.")
+        return response.content
 
 LOCALES = {"en": "en-US", "hi": "hi-IN", "ta": "ta-IN"}
 
-EMOTION_STYLES = {"happy": "cheerful", "cheerful": "cheerful", "sad": "sad", "excited": "excited", "gentle": "hopeful"}
+# The speaking styles to try for a story tone or an emotion, best first
+EMOTION_STYLES = {
+    "cheerful": ["cheerful"],
+    "happy": ["cheerful"],
+    "funny": ["cheerful"],
+    "whimsical": ["cheerful"],
+    "exciting": ["excited", "cheerful"],
+    "excited": ["excited", "cheerful"],
+    "adventurous": ["excited", "cheerful"],
+    "heartwarming": ["empathetic", "hopeful"],
+    "gentle": ["empathetic", "hopeful"],
+    "educational": ["friendly"],
+    "sad": ["sad", "empathetic"],
+}
+
+# The styles each voice knows. The other voices have none; they only follow the speed and pitch.
+VOICE_STYLES = {
+    "en-US-AriaNeural": {"cheerful", "empathetic", "excited", "friendly", "hopeful", "sad"},
+    "en-US-JennyNeural": {"cheerful", "excited", "friendly", "hopeful", "sad"},
+    "en-US-DavisNeural": {"cheerful", "excited", "friendly", "hopeful", "sad"},
+    "hi-IN-SwaraNeural": {"cheerful", "empathetic"},
+}
+
+
+class Part(BaseModel):
+    """A sentence and how to say it"""
+    text: str
+    rate: float = Field(1.0, ge=0.5, le=2)
+    pitch: float = Field(1.0, ge=0.5, le=1.5)
+    pause: int = Field(0, ge=0, le=3000)  # The silence after it, in ms
 
 
 class VoicePresets:
@@ -76,33 +119,54 @@ class VoicePresets:
     def get_voice_config(preset: str, language: str):
         presets = {
             "narrator_calm": {
-                "en": {"voice_name": "en-US-AriaNeural", "style": "calm"},
-                "hi": {"voice_name": "hi-IN-SwaraNeural", "style": "calm"},
-                "ta": {"voice_name": "ta-IN-PallaviNeural", "style": "calm"}
+                "en": {"voice_name": "en-US-AriaNeural"},
+                "hi": {"voice_name": "hi-IN-SwaraNeural"},
+                "ta": {"voice_name": "ta-IN-PallaviNeural"}
             },
             "child_cheerful": {
-                "en": {"voice_name": "en-US-JennyNeural", "style": "cheerful"},
-                "hi": {"voice_name": "hi-IN-MadhurNeural", "style": "cheerful"},
-                "ta": {"voice_name": "ta-IN-ValluvarNeural", "style": "cheerful"}
+                "en": {"voice_name": "en-US-JennyNeural"},
+                "hi": {"voice_name": "hi-IN-MadhurNeural"},
+                "ta": {"voice_name": "ta-IN-ValluvarNeural"}
             },
             "storyteller_dramatic": {
-                "en": {"voice_name": "en-US-DavisNeural", "style": "dramatic"},
-                "hi": {"voice_name": "hi-IN-SwaraNeural", "style": "dramatic"},
-                "ta": {"voice_name": "ta-IN-PallaviNeural", "style": "dramatic"}
+                "en": {"voice_name": "en-US-DavisNeural"},
+                "hi": {"voice_name": "hi-IN-SwaraNeural"},
+                "ta": {"voice_name": "ta-IN-PallaviNeural"}
             }
         }
         return presets.get(preset, {}).get(language)
     
     @staticmethod
-    def generate_ssml(text: str, voice_config: dict, language: str, emotion: str, speed: float, pitch: float) -> str:
-        # Azure ignores styles that a voice does not support
-        style = EMOTION_STYLES.get(emotion, voice_config["style"])
+    def get_style(voice_name: str, emotion: str) -> Optional[str]:
+        known = VOICE_STYLES.get(voice_name, set())
+        return next((style for style in EMOTION_STYLES.get(emotion, []) if style in known), None)
+
+    @staticmethod
+    def generate_ssml(parts: List[Part], voice_name: str, language: str, style: Optional[str]) -> str:
+        # Azure also counts the tags as characters, so sentences that sound the same share them
+        groups: List[Part] = []
+        for part in parts:
+            last = groups[-1] if groups else None
+            # Azure pauses between sentences by itself
+            if last and last.pause <= 200 and (last.rate, last.pitch) == (part.rate, part.pitch):
+                last.text = f"{last.text.rstrip()} {part.text}"
+                last.pause = part.pause
+            else:
+                groups.append(part.model_copy())
+
+        body = ""
+        for group in groups:
+            spoken = (
+                f'<prosody rate="{(group.rate - 1) * 100:+.0f}%" pitch="{(group.pitch - 1) * 100:+.0f}%">'
+                f'{escape(group.text.strip())}</prosody>'
+            )
+            body += f'<mstts:express-as style="{style}">{spoken}</mstts:express-as>' if style else spoken
+            if group.pause > 200:
+                body += f'<break time="{group.pause}ms"/>'
         return (
             '<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" '
             f'xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="{LOCALES[language]}">'
-            f'<voice name="{voice_config["voice_name"]}"><mstts:express-as style="{style}">'
-            f'<prosody rate="{(speed - 1) * 100:+.0f}%" pitch="{(pitch - 1) * 100:+.0f}%">{escape(text)}</prosody>'
-            '</mstts:express-as></voice></speak>'
+            f'<voice name="{voice_name}">{body}</voice></speak>'
         )
 
     @staticmethod
@@ -133,16 +197,17 @@ tts_service = TTSService()
 
 # Pydantic models
 class TTSRequest(BaseModel):
-    text: str
+    text: str = ""
+    parts: List[Part] = []  # Instead of text: the sentences, each with its own delivery
     language: str = "en"
     voice_preset: str = "narrator_calm"
     emotion: str = "neutral"
-    speed: float = 1.0
-    pitch: float = 1.0
+    speed: float = Field(1.0, ge=0.5, le=2)
+    pitch: float = Field(1.0, ge=0.5, le=1.5)
 
 class TTSResponse(BaseModel):
     audio_url: Optional[str] = None
-    audio_data: Optional[str] = None  # Base64 encoded audio
+    audio_data: Optional[str] = None  # Base64 encoded MP3
     duration: Optional[float] = None
     metadata: Dict
 
@@ -167,7 +232,7 @@ async def root():
 @app.get("/health")
 async def health_check():
     """Health check endpoint"""
-    return {"status": "healthy", "service": "tts-service", "configured": tts_service.speech_config is not None}
+    return {"status": "healthy", "service": "tts-service", "configured": tts_service.configured}
 
 @app.post("/v1/tts/generate", response_model=TTSResponse)
 async def generate_audio(request: TTSRequest):
@@ -185,18 +250,27 @@ async def generate_audio(request: TTSRequest):
                 detail=f"Voice preset '{request.voice_preset}' not found for language '{request.language}'"
             )
 
-        # Generate SSML with emotion and speed adjustments
-        ssml_text = VoicePresets.generate_ssml(
-            request.text,
-            voice_config,
-            request.language,
-            request.emotion,
-            request.speed,
-            request.pitch
-        )
+        parts = [part for part in request.parts if part.text.strip()]
+        if not parts and request.text.strip():
+            parts = [Part(text=request.text, rate=request.speed, pitch=request.pitch)]
+        length = sum(len(part.text) for part in parts)
+        if not parts:
+            raise HTTPException(status_code=400, detail="There is no text to read.")
+        if length > MAX_CHARACTERS:
+            raise HTTPException(status_code=413, detail="This story is too long to record.")
 
-        # Generate audio
-        audio_data = await asyncio.to_thread(tts_service.generate_speech, ssml_text)
+        pieces: List[List[Part]] = [[]]
+        for part in parts:
+            if pieces[-1] and sum(len(p.text) for p in pieces[-1]) + len(part.text) > PIECE_CHARACTERS:
+                pieces.append([])
+            pieces[-1].append(part)
+
+        voice_name = voice_config["voice_name"]
+        style = VoicePresets.get_style(voice_name, request.emotion)
+        audio_data = await tts_service.generate_speech(
+            [VoicePresets.generate_ssml(piece, voice_name, request.language, style) for piece in pieces],
+            SMALL_FORMAT if length > LONG_STORY_CHARACTERS else FORMAT,
+        )
 
         # For now, return base64 encoded audio data
         # In production, save to file storage and return URL
@@ -204,12 +278,12 @@ async def generate_audio(request: TTSRequest):
         
         return TTSResponse(
             audio_data=audio_base64,
-            duration=len(request.text) * 0.1,  # Rough estimate
+            duration=length * 0.1,  # Rough estimate
             metadata={
                 "voice_preset": request.voice_preset,
                 "language": request.language,
                 "emotion": request.emotion,
-                "text_length": len(request.text),
+                "text_length": length,
                 "voice_config": voice_config
             }
         )
