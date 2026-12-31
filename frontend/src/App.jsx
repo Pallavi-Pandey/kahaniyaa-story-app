@@ -12,6 +12,7 @@ import { errorMessage, getHealth, storyAPI } from './services/api';
 import { getSession, setSession, subscribe } from './lib/session';
 import { DRAFT, save } from './lib/story';
 import { EXAMPLES } from './lib/examples';
+import { FAMOUS } from './lib/famous';
 
 const currentPath = () => window.location.hash.replace(/^#/, '') || '/';
 
@@ -84,7 +85,7 @@ function App() {
 
   const storyId = path.startsWith('/story/') ? path.slice('/story/'.length) : null;
   const story = storyId && stories.find((s) => s.id === storyId);
-  const example = storyId && EXAMPLES.find((s) => s.id === storyId);
+  const example = storyId && [...EXAMPLES, ...FAMOUS].find((s) => s.id === storyId);
 
   // People without stories get the landing page; a new visitor doesn't have to wait for the server
   const landing = path === '/' && (!token || (!loading && !error && stories.length === 0));
