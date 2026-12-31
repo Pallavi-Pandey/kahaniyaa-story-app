@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Pause, Play, Square, Volume2 } from 'lucide-react';
 import AudioPlayer from './AudioPlayer';
-import LoadingSpinner from './LoadingSpinner';
+import ListenButtons from './ListenButtons';
 import { errorMessage, getHealth, ttsAPI } from '../services/api';
 import { languageOf, paragraphsOf } from '../lib/story';
 
@@ -162,29 +161,7 @@ const Narration = ({ story }) => {
   return (
     <section aria-label="Listen" className="mb-6">
       <div className="flex flex-wrap items-center gap-2">
-        {reading ? (
-          <>
-            <button className="btn-primary h-12 px-5" onClick={togglePause}>
-              {status === 'playing' ? <Pause className="mr-2 h-5 w-5" aria-hidden="true" /> : <Play className="mr-2 h-5 w-5" aria-hidden="true" />}
-              {status === 'playing' ? 'Pause' : 'Continue'}
-            </button>
-            <button className="btn-outline h-12 px-5" onClick={stop}>
-              <Square className="mr-2 h-4 w-4" aria-hidden="true" />
-              Stop
-            </button>
-          </>
-        ) : (
-          <button className="btn-primary h-12 px-5" onClick={listen} disabled={!ready || status === 'loading'}>
-            {status === 'loading' ? (
-              <LoadingSpinner text="Recording the story…" />
-            ) : (
-              <>
-                <Volume2 className="mr-2 h-5 w-5" aria-hidden="true" />
-                Listen
-              </>
-            )}
-          </button>
-        )}
+        <ListenButtons status={status} disabled={!ready} onListen={listen} onTogglePause={togglePause} onStop={stop} />
         {azureVoices.length > 1 && !reading && (
           <select
             className="input w-auto"
