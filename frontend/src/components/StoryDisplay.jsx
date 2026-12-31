@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ArrowLeft, Check, Copy, Trash2 } from 'lucide-react';
 import Narration from './Narration';
+import Recording from './Recording';
 import { errorMessage } from '../services/api';
 import { capitalize, languageOf, paragraphsOf, readSaved, readingMinutes, save } from '../lib/story';
 
@@ -57,7 +58,7 @@ const StoryDisplay = ({ story, onDelete }) => {
       </p>
 
       {story.audio ? (
-        <audio controls preload="none" src={story.audio} className="mb-6 w-full" aria-label={`Listen to ${story.title}`} />
+        <Recording src={story.audio} />
       ) : (
         <Narration story={story} />
       )}
