@@ -2,7 +2,6 @@
 Entry point for Vercel: the gateway and the services in one function.
 
 The gateway calls the services directly in memory instead of over the network.
-Azure narration is left out, so stories are read aloud with the browser's own voices.
 """
 
 import importlib.util
@@ -22,7 +21,7 @@ def load(folder: str):
 
 
 gateway = load("api-gateway")
-services = {name: load(f"{name}-service").app for name in ("auth", "story", "vision")}
+services = {name: load(f"{name}-service").app for name in ("auth", "story", "tts", "vision")}
 
 gateway.SERVICES.clear()
 gateway.SERVICES.update({name: f"http://{name}" for name in services})

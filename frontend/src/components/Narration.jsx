@@ -2,16 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { Pause, Play, Square, Volume2 } from 'lucide-react';
 import AudioPlayer from './AudioPlayer';
 import LoadingSpinner from './LoadingSpinner';
-import { errorMessage, getHealth, ttsAPI } from '../services/api';
-import { languageOf, paragraphsOf } from '../lib/story';
+import { authAPI, errorMessage, getHealth, ttsAPI } from '../services/api';
+import { performanceOf, recordingOf } from '../lib/delivery';
+import { languageOf } from '../lib/story';
 
 const synth = window.speechSynthesis;
 
-const EMOTIONS = { cheerful: 'happy', funny: 'happy', exciting: 'excited', adventurous: 'excited' };
-
-// Browsers cut off long passages, so read a sentence or two at a time
-const chunksOf = (story) =>
-  [story.title, ...paragraphsOf(story)].flatMap((text) => text.match(/[^.!?।]+[.!?।]*["'”’]*\s*|[^.!?।]+$/g) || [text]);
+// Voices with these names sound much more human than the basic ones
+const isNatural = (v) => /natural|neural|premium|enhanced/i.test(`${v.name} ${v.voiceURI}`);
 
 // The voices for a language, best first
 const findVoices = (language) => {
@@ -19,7 +17,7 @@ const findVoices = (language) => {
   return synth
     .getVoices()
     .filter((v) => v.lang.toLowerCase().replace('_', '-').split('-')[0] === language)
-    .sort((a, b) => local(b) - local(a));
+    .sort((a, b) => isNatural(b) - isNatural(a) || local(b) - local(a));
 };
 
 // Sometimes the browser reads with an English voice instead of the one we chose. That voice skips
@@ -37,6 +35,8 @@ const Narration = ({ story }) => {
   const [audio, setAudio] = useState(null);
   const [error, setError] = useState('');
   const run = useRef(0); // Changes whenever reading stops, so that old callbacks are ignored
+  const paused = useRef(false);
+  const waiting = useRef(null); // The next sentence, if we paused in the silence before it
 
   useEffect(() => {
     let active = true;
@@ -72,6 +72,7 @@ const Narration = ({ story }) => {
   const stop = () => {
     run.current += 1;
     synth?.cancel();
+    synth?.resume(); // Otherwise a paused browser stays silent the next time
     setStatus('idle');
   };
 
@@ -82,26 +83,34 @@ const Narration = ({ story }) => {
     }
     synth.cancel();
     const id = (run.current += 1);
-    const chunks = chunksOf(story);
+    paused.current = false;
+    waiting.current = null;
+    const parts = performanceOf(story);
     let voiceIndex = 0;
     const next = (index) => {
       if (run.current !== id) return;
-      if (index === chunks.length) {
+      if (index === parts.length) {
         setStatus('idle');
         return;
       }
-      const utterance = new SpeechSynthesisUtterance(chunks[index]);
+      if (paused.current) {
+        waiting.current = () => next(index);
+        return;
+      }
+      const { text, rate, pitch, pause } = parts[index];
+      const utterance = new SpeechSynthesisUtterance(text);
       utterance.voice = deviceVoices[voiceIndex];
       utterance.lang = deviceVoices[voiceIndex].lang;
-      utterance.rate = 0.9;
+      utterance.rate = rate;
+      utterance.pitch = pitch;
       let startedAt;
       utterance.onstart = () => {
         startedAt = performance.now();
       };
       utterance.onend = () => {
         if (run.current !== id) return;
-        if (story.language === 'en' || !startedAt || !skippedWords(chunks[index], performance.now() - startedAt)) {
-          next(index + 1);
+        if (story.language === 'en' || !startedAt || !skippedWords(text, performance.now() - startedAt)) {
+          setTimeout(() => next(index + 1), pause);
           return;
         }
         voiceIndex += 1;
@@ -132,26 +141,37 @@ const Narration = ({ story }) => {
     setStatus('loading');
     const id = run.current;
     try {
+      await authAPI.ensureSession(); // The examples can be opened without one
       const result = await ttsAPI.generate({
-        text: `${story.title}.\n\n${story.content}`,
         language: story.language,
         voice_preset: azureVoice,
-        emotion: EMOTIONS[story.tone] || 'neutral',
+        emotion: story.tone,
+        parts: recordingOf(story),
       });
       if (run.current === id) setAudio(result.audio_data);
     } catch (err) {
-      if (run.current === id) setError(errorMessage(err));
+      if (run.current !== id) return;
+      if (deviceVoices.length) {
+        readAloud(); // For example when the free recordings have run out
+        return;
+      }
+      setError(errorMessage(err));
     }
     if (run.current === id) setStatus('idle');
   };
 
   const togglePause = () => {
     if (status === 'playing') {
+      paused.current = true;
       synth.pause();
       setStatus('paused');
     } else {
+      paused.current = false;
       synth.resume();
       setStatus('playing');
+      const continueReading = waiting.current;
+      waiting.current = null;
+      continueReading?.();
     }
   };
 

@@ -32,7 +32,7 @@ You need Docker.
 ## Good to know
 
 - **AI provider:** Groq by default. Any OpenAI-compatible API works, including Ollama on your own computer.
-- **Reading aloud:** uses the browser's voices. With Docker, you can add Azure voices.
+- **Reading aloud:** uses the browser's voices. For more natural voices, add `AZURE_SPEECH_KEY` and `AZURE_SPEECH_REGION` from a free [Azure Speech](https://portal.azure.com/) resource to `.env` or to Vercel's environment variables. If Azure fails or its allowance runs out, the browser's voices take over.
 - **Tamil:** the AI still makes mistakes, so read those stories before you share them.
 - **Forgotten passwords:** the app sends no email. The owner can set a new password:
   ```bash
