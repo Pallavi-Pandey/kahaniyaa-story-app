@@ -11,18 +11,27 @@ const EMOTIONS = { cheerful: 'happy', funny: 'happy', exciting: 'excited', adven
 
 // Browsers cut off long passages, so read a sentence or two at a time
 const chunksOf = (story) =>
-  [story.title, ...paragraphsOf(story)].flatMap((text) => text.match(/[^.!?।]+[.!?।]*["'”’]*\s*/g) || [text]);
+  [story.title, ...paragraphsOf(story)].flatMap((text) => text.match(/[^.!?।]+[.!?।]*["'”’]*\s*|[^.!?।]+$/g) || [text]);
 
-const findVoice = (language) => {
-  const voices = synth.getVoices().filter((v) => v.lang.toLowerCase().replace('_', '-').split('-')[0] === language);
-  return voices.find((v) => v.lang.replace('_', '-') === languageOf(language).locale) || voices[0];
+// The voices for a language, best first
+const findVoices = (language) => {
+  const local = (v) => v.lang.replace('_', '-') === languageOf(language).locale;
+  return synth
+    .getVoices()
+    .filter((v) => v.lang.toLowerCase().replace('_', '-').split('-')[0] === language)
+    .sort((a, b) => local(b) - local(a));
 };
+
+// Sometimes the browser reads with an English voice instead of the one we chose. That voice skips
+// Hindi and Tamil words and only says the punctuation, so it finishes much too soon.
+// Working voices read about 12 characters a second.
+const skippedWords = (text, ms) => text.trim().length >= 15 && text.trim().length / (ms / 1000) > 22;
 
 // Reads with the free voices built into the browser, or with Azure if the server has a key for it
 const Narration = ({ story }) => {
   const [azureVoices, setAzureVoices] = useState([]);
   const [azureVoice, setAzureVoice] = useState('');
-  const [deviceVoice, setDeviceVoice] = useState(null);
+  const [deviceVoices, setDeviceVoices] = useState([]);
   const [ready, setReady] = useState(false);
   const [status, setStatus] = useState('idle'); // idle, loading, playing, paused
   const [audio, setAudio] = useState(null);
@@ -31,7 +40,7 @@ const Narration = ({ story }) => {
 
   useEffect(() => {
     let active = true;
-    const update = () => setDeviceVoice(findVoice(story.language) || null);
+    const update = () => setDeviceVoices(findVoices(story.language));
     const load = async () => {
       try {
         const health = await getHealth();
@@ -67,13 +76,14 @@ const Narration = ({ story }) => {
   };
 
   const readAloud = () => {
-    if (!deviceVoice) {
+    if (!deviceVoices.length) {
       setError(`This device has no ${languageOf(story.language).name} voice. You can add one in its text-to-speech settings.`);
       return;
     }
     synth.cancel();
     const id = (run.current += 1);
     const chunks = chunksOf(story);
+    let voiceIndex = 0;
     const next = (index) => {
       if (run.current !== id) return;
       if (index === chunks.length) {
@@ -81,10 +91,27 @@ const Narration = ({ story }) => {
         return;
       }
       const utterance = new SpeechSynthesisUtterance(chunks[index]);
-      utterance.voice = deviceVoice;
-      utterance.lang = deviceVoice.lang;
+      utterance.voice = deviceVoices[voiceIndex];
+      utterance.lang = deviceVoices[voiceIndex].lang;
       utterance.rate = 0.9;
-      utterance.onend = () => next(index + 1);
+      let startedAt;
+      utterance.onstart = () => {
+        startedAt = performance.now();
+      };
+      utterance.onend = () => {
+        if (run.current !== id) return;
+        if (story.language === 'en' || !startedAt || !skippedWords(chunks[index], performance.now() - startedAt)) {
+          next(index + 1);
+          return;
+        }
+        voiceIndex += 1;
+        if (voiceIndex < deviceVoices.length) {
+          next(index); // Read this part again with another voice
+          return;
+        }
+        setStatus('idle');
+        setError(`The ${languageOf(story.language).name} voice isn't working right now. Close and reopen your browser, then try again.`);
+      };
       utterance.onerror = () => {
         if (run.current !== id) return;
         setStatus('idle');
