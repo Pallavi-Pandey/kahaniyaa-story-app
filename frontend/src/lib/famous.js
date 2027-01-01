@@ -6,6 +6,7 @@ export const FAMOUS = [
     picture: 'monkey',
     origin: 'Panchatantra',
     title: 'The Monkey and the Crocodile',
+    audio: '/audio/famous-monkey.m4a',
     language: 'en',
     tone: 'adventurous',
     content: `A clever monkey lived in a jamun tree beside a wide river. The fruit was sweet, and there was always plenty.
